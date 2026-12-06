@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 
@@ -17,6 +17,9 @@ DEFAULT_VISION_MODEL = "gemma3:4b"
 VISION_MODELS = ("gemma3:4b", "gemma3:12b", "gemma3:27b")
 FPS = 30
 MAX_REFERENCE_SEC = 180
+MAX_OUTPUT_SEC = 180
+AUTO_MAX_SEC = 60
+DURATION_MODES = ("auto", "custom", "match")
 MAX_SOURCE_SEC = 1800
 MAX_CLIPS = 24
 MAX_SHOTS = 220
@@ -236,6 +239,109 @@ def _allocate(
     raise EditError("Add a longer continuous clip for the reference’s longer shots.")
 
 
+def _validate_duration(mode: str, seconds: float | None) -> None:
+    if mode not in DURATION_MODES:
+        raise EditError("Choose automatic, custom, or match reference length.")
+    if mode == "custom":
+        if type(seconds) not in (float, int) or not 0.25 <= seconds <= MAX_OUTPUT_SEC:
+            raise EditError(
+                f"Enter a target duration between 0.25 and {MAX_OUTPUT_SEC} seconds."
+            )
+    elif seconds is not None:
+        raise EditError("A target duration is only used in custom mode.")
+
+
+def _target_frames(
+    mode: str, seconds: float | None, reference: int, capacities: list[int]
+) -> int:
+    _validate_duration(mode, seconds)
+    available = sum(n for n in capacities if n >= MIN_SHOT_FRAMES)
+    if mode == "match":
+        return reference
+    if mode == "custom":
+        target = round(seconds * FPS)
+        if target > available:
+            raise EditError(
+                f"The {target / FPS:.2f}s target needs more footage. "
+                f"Usable footage totals {available / FPS:.2f}s; shots are not looped."
+            )
+        return target
+    if available < MIN_SHOT_FRAMES:
+        raise EditError(
+            "Add at least one footage clip with a quarter second of usable video."
+        )
+    return min(
+        AUTO_MAX_SEC * FPS, available, max(MIN_SHOT_FRAMES, (available * 2) // 3)
+    )
+
+
+def _allocate_cadence(
+    reference_lengths: list[int], total: int, count: int
+) -> tuple[list[int], list[int]]:
+    """Sample a shorter style sequence or repeat the rhythm for a longer edit."""
+    n = len(reference_lengths)
+    if total == sum(reference_lengths) and count == n:
+        return list(range(n)), reference_lengths.copy()
+    if count <= n:
+        indices = [round(i * (n - 1) / max(1, count - 1)) for i in range(count)]
+    else:
+        indices = [i % n for i in range(count)]
+    weights = [reference_lengths[i] for i in indices]
+    lengths = [0] * count
+    active = set(range(count))
+    available, weight_sum = total, sum(weights)
+    # Freeze any sub-minimum slots before proportionally scaling the rest.
+    while active:
+        short = {
+            i for i in active if available * weights[i] < MIN_SHOT_FRAMES * weight_sum
+        }
+        if not short:
+            break
+        for i in short:
+            lengths[i] = MIN_SHOT_FRAMES
+            available -= MIN_SHOT_FRAMES
+            weight_sum -= weights[i]
+        active -= short
+    for i in active:
+        lengths[i] = available * weights[i] // weight_sum
+    remainder = total - sum(lengths)
+    for i in sorted(
+        active, key=lambda i: (-((available * weights[i]) % weight_sum), i)
+    )[:remainder]:
+        lengths[i] += 1
+    return indices, lengths
+
+
+def _adapt_plan(mode, requested, reference_lengths, capacities, reference_mismatch):
+    reference_total = sum(reference_lengths)
+    target = _target_frames(mode, requested, reference_total, capacities)
+    if mode == "match":
+        return (
+            target,
+            list(range(len(reference_lengths))),
+            reference_lengths.copy(),
+            _allocate(reference_lengths, capacities, reference_mismatch),
+        )
+    max_count = min(MAX_SHOTS, target // MIN_SHOT_FRAMES)
+    count = min(
+        max_count, max(1, round(target * len(reference_lengths) / reference_total))
+    )
+    while True:
+        indices, lengths = _allocate_cadence(reference_lengths, target, count)
+        try:
+            assignments = _allocate(
+                lengths, capacities, [reference_mismatch[i] for i in indices]
+            )
+            return target, indices, lengths, assignments
+        except EditError:
+            if count == max_count:
+                raise EditError(
+                    "This target does not fit the continuous footage available. Add longer clips or choose a shorter target."
+                ) from None
+            # Short source clips can require a denser cadence than the reference.
+            count = min(max_count, count + max(1, count // 4))
+
+
 def _dimensions(media: Media) -> tuple[int, int]:
     # Cap vertical, landscape and unusually wide formats to a sane 1080p pixel budget.
     w, h = media.width, media.height
@@ -323,6 +429,8 @@ def create_edit(
     ai_planning: bool = False,
     story_note: str = "",
     vision_model: str = DEFAULT_VISION_MODEL,
+    duration_mode: str = "match",
+    duration_seconds: float | None = None,
 ) -> dict:
     """Analyze the reference style and render an approximation from original footage."""
     if not 1 <= len(footage) <= MAX_CLIPS:
@@ -341,6 +449,7 @@ def create_edit(
         raise EditError("The output cannot overwrite an input video.")
     if output.exists():
         raise EditError("The output already exists. Choose a new filename.")
+    _validate_duration(duration_mode, duration_seconds)
     ref = _probe(reference)
     if ref.duration > MAX_REFERENCE_SEC:
         raise EditError("Trim the reference to 3 minutes or less.")
@@ -356,11 +465,11 @@ def create_edit(
         raise EditError(
             "Install requirements-personal.txt to enable the local style analysis."
         ) from exc
-    total = round(ref.duration * FPS)
-    if total < MIN_SHOT_FRAMES:
+    reference_total = round(ref.duration * FPS)
+    if reference_total < MIN_SHOT_FRAMES:
         raise EditError("The reference needs at least a quarter second of video.")
-    pixels = style.decode(ref.path, 0, total)
-    if len(pixels) < total - 1:
+    pixels = style.decode(ref.path, 0, reference_total)
+    if len(pixels) < reference_total - 1:
         raise EditError(
             "The reference ended earlier than its stated duration. Try a local MP4 export."
         )
@@ -368,17 +477,17 @@ def create_edit(
     cut_frames = []
     for length in baseline[:-1]:
         cut_frames.append((cut_frames[-1] if cut_frames else 0) + length)
-    events = style.analyze_boundaries(pixels, cut_frames)
-    boundaries = [0, *[e.frame for e in events], total]
-    lengths = [b - a for a, b in pairwise(boundaries)]
-    if len(lengths) > MAX_SHOTS:
+    reference_events = style.analyze_boundaries(pixels, cut_frames)
+    reference_boundaries = [0, *[e.frame for e in reference_events], reference_total]
+    reference_ranges = list(pairwise(reference_boundaries))
+    reference_lengths = [b - a for a, b in reference_ranges]
+    if len(reference_lengths) > MAX_SHOTS:
         raise EditError(
             f"Too many detected shots. Keep the reference below {MAX_SHOTS} shots."
         )
-    windows = style.ranges(events, total)
     viewfinder = style.detect_viewfinder(ref.path) if design_match else None
     width, height = _dimensions(ref)
-    visuals = [style.describe(pixels[a:b]) for a, b in pairwise(boundaries)]
+    reference_visuals = [style.describe(pixels[a:b]) for a, b in reference_ranges]
     source_visuals = [
         style.describe(
             style.decode(
@@ -395,10 +504,50 @@ def create_edit(
             + abs(math.log1p(v.detail) - math.log1p(o.detail)) * 0.5
             for o in source_visuals
         ]
-        for v in visuals
+        for v in reference_visuals
     ]
     capacities = [math.floor(m.duration * FPS + 1e-6) for m in sources]
-    assignments = _allocate(lengths, capacities, mismatch)
+    total, style_indices, lengths, assignments = _adapt_plan(
+        duration_mode, duration_seconds, reference_lengths, capacities, mismatch
+    )
+    style_ranges = [reference_ranges[i] for i in style_indices]
+    events = []
+    frame = 0
+    for slot, (style_index, frames) in enumerate(zip(style_indices, lengths)):
+        if slot:
+            if style_index:
+                event = reference_events[style_index - 1]
+                if (
+                    style_indices[slot - 1] == style_index - 1
+                    and lengths[slot - 1] == reference_lengths[style_index - 1]
+                    and frames == reference_lengths[style_index]
+                ):
+                    events.append(replace(event, frame=frame))
+                else:
+                    prior = (
+                        lengths[slot - 1] / reference_lengths[max(0, style_index - 1)]
+                    )
+                    current = frames / reference_lengths[style_index]
+                    events.append(
+                        replace(
+                            event,
+                            frame=frame,
+                            before=(
+                                max(1, min(11, round(event.before * prior)))
+                                if event.before
+                                else 0
+                            ),
+                            after=(
+                                max(1, min(12, round(event.after * current)))
+                                if event.after
+                                else 0
+                            ),
+                        )
+                    )
+            else:
+                events.append(style.Transition(frame, "hard_cut"))
+        frame += frames
+    windows = style.ranges(events, total)
     planning = {"status": "off", "model": None, "selected_shots": 0, "note": ""}
     ai_reasons = {}
     if ai_planning:
@@ -408,7 +557,7 @@ def create_edit(
             pixels,
             ref,
             sources,
-            boundaries,
+            style_ranges,
             lengths,
             assignments,
             capacities,
@@ -438,7 +587,8 @@ def create_edit(
         for i, ((source, start), frames) in enumerate(zip(assignments, lengths)):
             m = sources[source]
             duration = frames / FPS
-            ref_pixels = pixels[ref_t : ref_t + frames]
+            a, b = style_ranges[i]
+            ref_pixels = pixels[a:b]
             # Keep the decoded source working set bounded. Motion is scored on
             # contiguous frames rather than widely separated stills.
             source_pixels = style.decode(m.path, start / FPS, min(frames, 36))
@@ -468,7 +618,7 @@ def create_edit(
                 else ""
             )
             src_visual = style.describe(source_pixels)
-            target_visual = visuals[i]
+            target_visual = reference_visuals[style_indices[i]]
             dx = min(
                 0.14, max(-0.14, src_visual.saliency[0] - target_visual.saliency[0])
             )
@@ -688,6 +838,9 @@ def create_edit(
             ) from exc
     return {
         "duration": total / FPS,
+        "duration_mode": duration_mode,
+        "reference_duration": reference_total / FPS,
+        "reference_cuts": len(reference_events),
         "width": width,
         "height": height,
         "cuts": len(lengths) - 1,

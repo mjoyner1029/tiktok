@@ -21,6 +21,7 @@ from .personal_edit import (
     MAX_CLIPS,
     VISION_MODELS,
     EditError,
+    _validate_duration,
     create_edit,
 )
 from .personal_links import download_reference, tiktok_video_url
@@ -62,9 +63,14 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         "viewfinder_label",
         "ai_planning",
         "story_note",
+        "duration_mode",
+        "duration_seconds",
     }
     if not isinstance(options, dict) or not required <= options.keys() <= allowed:
         raise EditError("Invalid editor options.")
+    _validate_duration(
+        options.get("duration_mode", "match"), options.get("duration_seconds")
+    )
     label = options.get("viewfinder_label", "CLIP")
     if (
         type(options.get("design_match", True)) is not bool

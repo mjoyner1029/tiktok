@@ -218,12 +218,13 @@ def _text(board, caption, row, col, width, height):
     )
 
 
-def _reference_board(pixels, boundaries, slots, aspect):
+def _reference_board(pixels, style_ranges, slots, aspect):
     # Two moments where possible, so the model sees what changes within a beat.
     w, h, cols = 260, 124, 3
     board = np.full((((len(slots) + cols - 1) // cols) * h, w * cols, 3), 25, np.uint8)
     for i, slot in enumerate(slots):
-        a, b = boundaries[slot], min(len(pixels), boundaries[slot + 1])
+        a, b = style_ranges[slot]
+        b = min(len(pixels), b)
         row, col = divmod(i, cols)
         _text(board, f"R{slot + 1}", row, col, w, h)
         for side, fraction in enumerate((0.25, 0.75)):
@@ -345,7 +346,7 @@ def make_plan(
     pixels,
     ref: Media,
     sources: list[Media],
-    boundaries: list[int],
+    style_ranges: list[tuple[int, int]],
     lengths: list[int],
     baseline: list[tuple[int, int]],
     capacities: list[int],
@@ -426,7 +427,7 @@ def make_plan(
             )
             reply = planner.choose(
                 prompt,
-                _reference_board(pixels, boundaries, slots, ref.width / ref.height),
+                _reference_board(pixels, style_ranges, slots, ref.width / ref.height),
                 _candidate_board(pool, thumbnails, sources),
                 [i + 1 for i in slots],
                 list(range(1, len(pool) + 1)),

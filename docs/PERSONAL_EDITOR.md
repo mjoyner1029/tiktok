@@ -40,6 +40,22 @@ port is busy.
    `~/Personal Video Edits`. On a reference with few detected cuts, try **More
    cuts**; on fast movement or flashes that produce false cuts, try **Fewer cuts**.
 
+## Choose the length independently
+
+The browser starts in **Automatic from my footage**: it aims for about
+two-thirds of your usable footage, up to one minute. Choose **Set a custom
+length** for any length from 0.25 to 180 seconds, or **Match the reference
+length** if timing the output to the original matters. The editor does not
+repeat footage to reach a target. If your clips cannot cover a custom length,
+it asks for more footage or a shorter target.
+
+Shorter edits sample the reference's shot rhythm; longer edits reuse its
+rhythm as a pattern on fresh source segments, not by looping the reference.
+The reference's look, framing, and supported transitions are still applied.
+If you select **Use reference audio**, the soundtrack stays at its original
+speed. Shorter edits trim it, and longer edits have silence after it ends.
+Use **Match the reference length** to preserve the original soundtrack timing.
+
 ## Optional: local AI shot selection
 
 The standard editor uses no model. To use a local vision model for choosing
@@ -103,7 +119,7 @@ Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
   labels across changing shots. It rebuilds the HUD using original graphic
   elements, generic `REC` and your own label instead of copying the reference's
   pixels or wording. Leave the label as `CLIP` or change it before rendering.
-- **Timing and audio:** Uses reference shot boundaries at 30 fps and renders
+- **Timing and audio:** Uses the reference cut rhythm at 30 fps and renders
   effects inside the timeline without reducing its length. You can opt into
   the reference soundtrack; otherwise its music and effects aren't copied.
   The editor doesn't infer a new sound design track.

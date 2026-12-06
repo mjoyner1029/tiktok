@@ -41,6 +41,16 @@
     <section>
       <h2>3. Make the cut</h2>
       <div class="options">
+        <label>Edit length
+          <select id="duration-mode">
+            <option value="auto">Automatic from my footage</option>
+            <option value="custom">Set a custom length</option>
+            <option value="match">Match the reference length</option>
+          </select>
+        </label>
+        <label id="duration-entry" hidden>Target seconds
+          <input id="duration-seconds" type="number" inputmode="decimal" min="0.25" max="180" step="any" placeholder="30" disabled required>
+        </label>
         <label>Audio
           <select id="soundtrack">
             <option value="original">Keep my footage audio</option>

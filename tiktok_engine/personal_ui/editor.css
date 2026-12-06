@@ -26,3 +26,5 @@ video { display: block; width: 100%; max-height: 72vh; background: #101016; }
 [hidden] { display: none !important; }
 
 #story-note { display: block; width: 100%; max-width: 100%; box-sizing: border-box; font: inherit; }
+
+#duration-seconds { display: block; width: 100%; box-sizing: border-box; padding: 0.45rem; font: inherit; }

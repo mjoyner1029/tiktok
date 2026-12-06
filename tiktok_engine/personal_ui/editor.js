@@ -89,6 +89,14 @@ function showStyle(style) {
 $("ai-planning").addEventListener("change", () => {
   $("story-note-wrap").hidden = !$("ai-planning").checked;
 });
+function updateDurationInput() {
+  const custom = $("duration-mode").value === "custom";
+  $("duration-entry").hidden = !custom;
+  $("duration-seconds").disabled = !custom;
+}
+$("duration-mode").addEventListener("change", updateDurationInput);
+updateDurationInput();
+
 $("editor").addEventListener("submit", async event => {
   event.preventDefault();
   if ($("render").disabled) return;
@@ -113,6 +121,8 @@ $("editor").addEventListener("submit", async event => {
     color_match: $("color-match").checked,
     design_match: $("design-match").checked,
     viewfinder_label: $("overlay-label").value.trim() || "CLIP",
+    duration_mode: $("duration-mode").value,
+    duration_seconds: $("duration-mode").value === "custom" ? $("duration-seconds").valueAsNumber : null,
     ai_planning: $("ai-planning").checked,
     story_note: $("ai-planning").checked ? $("story-note").value.trim() : ""
   }));
@@ -134,9 +144,9 @@ $("editor").addEventListener("submit", async event => {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "The edit could not be created.");
-    const {duration, cuts, width, height, footage_used} = data.profile;
+    const {duration, reference_duration, cuts, width, height, footage_used} = data.profile;
     $("profile").textContent =
-      `${duration.toFixed(1)}s · ${cuts} detected reference cuts · ${width} × ${height} · ${footage_used} footage clips used`;
+      `${duration.toFixed(1)}s edit / ${reference_duration.toFixed(1)}s reference · ${cuts} timeline cuts · ${width} × ${height} · ${footage_used} footage clips used`;
     showStyle(data.profile.style);
     $("video").src = data.video;
     $("download").href = data.video;
