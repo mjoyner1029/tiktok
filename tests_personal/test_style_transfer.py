@@ -8,6 +8,12 @@ import cv2
 import numpy as np
 
 from tiktok_engine.personal_edit import create_edit
+from tiktok_engine.personal_filmcraft import (
+    estimate_grade,
+    linear_mix,
+    wipe_mask,
+    write_grade_lut,
+)
 from tiktok_engine.personal_style import (
     H,
     Motion,
@@ -17,7 +23,6 @@ from tiktok_engine.personal_style import (
     _effects,
     analyze_boundaries,
     decode,
-    grade_filter,
     measure_motion,
     motion_filter,
     ranges,
@@ -125,13 +130,60 @@ class StyleFixtures(unittest.TestCase):
             self.assertGreater(np.count_nonzero(png[:, :, 3]), 80)
             self.assertEqual(png[8, 8, 3], 0)
 
-    def test_grade_has_separate_channels_and_transition_windows_do_not_overlap(self):
+    def test_color_fit_is_bounded_and_reduces_measured_error(self):
+        a, _ = ground_truth()
+        warmer = np.clip(a.astype(np.int16) + [25, 14, -18], 0, 255).astype(np.uint8)
+        self.assertIsNone(estimate_grade(np.stack([a]), np.stack([a])))
+        grade = estimate_grade(np.stack([warmer]), np.stack([a]))
+        self.assertIsNotNone(grade)
+        self.assertLess(grade.distance_after, grade.distance_before)
+        self.assertLessEqual(float(np.abs(grade.offsets).max()), 0.111)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "match.cube"
+            write_grade_lut(grade, path, size=5)
+            lines = path.read_text().splitlines()
+            self.assertEqual(lines[0], "LUT_3D_SIZE 5")
+            self.assertEqual(len(lines), 126)
+            self.assertTrue(np.all(np.isfinite(np.loadtxt(path, skiprows=1))))
+
+    def test_wipe_mask_and_linear_composite(self):
+        a = np.zeros((H, W, 3), dtype=np.uint8)
+        b = np.full_like(a, 255)
+        self.assertAlmostEqual(float(linear_mix(a, b, 0.5).mean()), 188, delta=1)
+        for direction, incoming, outgoing in [
+            ("right", (H // 2, 9), (H // 2, W - 10)),
+            ("left", (H // 2, W - 10), (H // 2, 9)),
+            ("down", (9, W // 2), (H - 10, W // 2)),
+            ("up", (H - 10, W // 2), (9, W // 2)),
+        ]:
+            mask = wipe_mask(W, H, direction, 0.5)
+            image = linear_mix(a, b, mask)
+            self.assertGreater(float(image[incoming].mean()), 250)
+            self.assertLess(float(image[outgoing].mean()), 2)
+            self.assertTrue(
+                np.all(linear_mix(a, b, wipe_mask(W, H, direction, 0)) == a)
+            )
+            self.assertTrue(
+                np.all(linear_mix(a, b, wipe_mask(W, H, direction, 1)) == b)
+            )
+
+    def test_spatial_wipes_found_without_scene_cut_hint(self):
         a, b = ground_truth()
-        chain = grade_filter(np.stack([a]), np.stack([b]))
-        self.assertTrue(chain.startswith("curves=r='"))
-        self.assertIn(":g='", chain)
-        self.assertIn(":b='", chain)
-        self.assertNotEqual(chain.split("'")[1], chain.split("'")[3])
+        b = 255 - b
+        for direction in ("left", "right", "up", "down"):
+            mix = [
+                linear_mix(a, b, wipe_mask(W, H, direction, p))
+                for p in np.linspace(0, 1, 19)
+            ]
+            seq = np.stack([a] * 20 + mix + [b] * 20)
+            events = analyze_boundaries(seq, [])
+            self.assertEqual(len(events), 1, (direction, events))
+            self.assertEqual(
+                (events[0].kind, events[0].direction), ("directional_wipe", direction)
+            )
+            self.assertLessEqual(abs(events[0].frame - 29), 3)
+
+    def test_transition_windows_do_not_overlap(self):
         windows = ranges(
             [Transition(30, "dissolve", 9, 10), Transition(38, "white_flash", 3, 4)], 90
         )
@@ -198,6 +250,79 @@ class RenderFixtures(unittest.TestCase):
                 ]
             )
             self.assertIn(b"aac", audio)
+
+    def test_detected_wipe_renders_spatially_and_keeps_timing(self):
+        a, b = ground_truth()
+        b = 255 - b
+        mix = [
+            linear_mix(a, b, wipe_mask(W, H, "right", p)) for p in np.linspace(0, 1, 19)
+        ]
+        ref_frames = np.stack([a] * 20 + mix + [b] * 20)
+        with tempfile.TemporaryDirectory(prefix="test style with spaces ") as tmp:
+            root = Path(tmp)
+            reference, output = root / "reference.mp4", root / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-nostdin",
+                    "-f",
+                    "rawvideo",
+                    "-pix_fmt",
+                    "rgb24",
+                    "-s",
+                    f"{W}x{H}",
+                    "-r",
+                    "30",
+                    "-i",
+                    "pipe:0",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(reference),
+                ],
+                input=ref_frames.tobytes(),
+                check=True,
+            )
+            sources = [root / "red.mp4", root / "blue.mp4"]
+            for color, path in zip(("red", "blue"), sources):
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-v",
+                        "error",
+                        "-nostdin",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        f"color={color}:s={W}x{H}:r=30:d=1.5",
+                        "-c:v",
+                        "libx264",
+                        str(path),
+                    ],
+                    check=True,
+                )
+            profile = create_edit(reference, sources, output, soundtrack="silent")
+            transitions = profile["style"]["transitions"]
+            self.assertEqual(
+                [(t["type"], t["direction"], t["rendered"]) for t in transitions],
+                [("directional_wipe", "right", "approximated")],
+            )
+            self.assertTrue(
+                any(
+                    s["grade"] == "FilmCraft tonal match"
+                    for s in profile["style"]["shots"]
+                )
+            )
+            images = decode(output, 0, len(ref_frames) + 5)
+            self.assertEqual(len(images), len(ref_frames))
+            frame = images[round(transitions[0]["time"] * 30)]
+            # At the wipe midpoint, each side is a different original source.
+            self.assertGreater(
+                float(cv2.absdiff(frame[:, : W // 4], frame[:, -W // 4 :]).mean()), 45
+            )
 
     def test_render_applies_flash_and_dissolve_inside_same_timeline(self):
         a, b = ground_truth()

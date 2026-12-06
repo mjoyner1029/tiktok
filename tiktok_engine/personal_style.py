@@ -17,6 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from . import personal_filmcraft as filmcraft
 from .personal_edit import FPS, MIN_SHOT_FRAMES, EditError, _input
 
 # Frame-for-frame timing at low cost. Descriptor quantiles use unmasked pixels;
@@ -130,6 +131,47 @@ def _blend_fit(frames: np.ndarray, start: int, end: int) -> float:
         and error < 0.21
     )
     return max(0.0, 1.0 - 2.8 * error) if gradual else 0.0
+
+
+def _wipe_fit(frames: np.ndarray, start: int, end: int) -> tuple[float, str]:
+    """Fit a single monotone moving boundary between two endpoint images."""
+    points = np.linspace(start, end, 7).round().astype(int)
+    samples = frames[points, ::4, ::4].astype(np.float32)
+    a, b = samples[0], samples[-1]
+    delta = b - a
+    separation = float(np.mean(np.abs(delta)))
+    if separation < 23:
+        return 0.0, ""
+    interior = samples[1:-1]
+    da, db = np.abs(interior - a), np.abs(interior - b)
+    delta_norm = float(np.sum(delta * delta))
+    alpha = np.clip(np.sum((interior - a) * delta, axis=(1, 2)) / delta_norm, 0, 1)
+    blend_error = float(np.mean(np.abs(interior - (a + alpha[:, None, None] * delta))))
+    if blend_error < separation * 0.19:
+        return 0.0, ""  # hard cut, dissolve, or too little spatial evidence
+    best = (0.0, "")
+    for axis, dirs in ((1, ("right", "left")), (2, ("down", "up"))):
+        changes = (db - da).sum(axis=axis)
+        for reverse, direction in enumerate(dirs):
+            d = changes[:, ::-1] if reverse else changes
+            costs = np.cumsum(d, axis=1)
+            seam = np.argmin(costs, axis=1) + 1
+            positions = seam / d.shape[1]
+            loss = float(
+                np.mean(da.sum(axis=(1, 2)) + costs[np.arange(len(costs)), seam - 1])
+                / a.size
+            )
+            if (
+                np.all(np.diff(positions) >= 0.06)
+                and 0.06 <= positions[0] <= 0.40
+                and 0.60 <= positions[-1] <= 0.94
+                and loss < separation * 0.18
+                and loss < blend_error * 0.62
+            ):
+                score = 1 - loss / separation
+                if score > best[0]:
+                    best = (score, direction)
+    return best
 
 
 def _flow(a: np.ndarray, b: np.ndarray) -> tuple[float, float, float, float] | None:
@@ -247,21 +289,29 @@ def analyze_boundaries(rgb: np.ndarray, raw_cuts: list[int]) -> list[Transition]
             claimed.update(x for x in valid if abs(x - flash.frame) <= 4)
     # Transitions missed by hard-cut detectors: scan at ~10 fps, first narrow to
     # neighborhoods that exhibit nontrivial change. Endpoints must fit a visual mix.
-    candidates: list[tuple[float, int, int]] = []
-    for center in range(6, end - 6, 3):
+    candidates: list[tuple[float, int, int, str, str]] = []
+    for center in sorted(set(range(6, end - 6, 3)) | set(valid)):
         if any(abs(t.frame - center) <= 6 for t in report):
             continue
         for half in (4, 6, 9, 11):
             a, b = center - half, center + half
             if a < 0 or b >= end:
                 continue
-            score = _blend_fit(images, a, b)
-            if score >= 0.55:
-                candidates.append((score, center, half))
-    for score, center, half in sorted(candidates, key=lambda x: (-x[0], -x[2], x[1])):
+            score, direction = _wipe_fit(images, a, b)
+            if direction:
+                candidates.append((score, center, half, "directional_wipe", direction))
+            else:
+                score = _blend_fit(images, a, b)
+                if score >= 0.55:
+                    candidates.append((score, center, half, "dissolve", ""))
+    for score, center, half, kind, direction in sorted(
+        candidates, key=lambda x: (-x[0], -x[2], x[1])
+    ):
         if any(abs(t.frame - center) <= t.after + half for t in report):
             continue
-        report.append(Transition(center, "dissolve", half, half + 1, round(score, 2)))
+        report.append(
+            Transition(center, kind, half, half + 1, round(score, 2), direction)
+        )
         claimed.update(x for x in valid if abs(x - center) <= half)
     for cut in valid:
         if cut in claimed:
@@ -302,40 +352,6 @@ def analyze_boundaries(rgb: np.ndarray, raw_cuts: list[int]) -> list[Transition]
         else:
             ordered.append(event)
     return ordered
-
-
-def _tone_knots(frames: np.ndarray) -> np.ndarray:
-    sample = frames[:: max(1, len(frames) // 9), 3:-3:3, 3:-3:3]
-    return np.percentile(sample.reshape(-1, 3), [8, 25, 50, 75, 92], axis=0) / 255.0
-
-
-def grade_filter(reference: np.ndarray, source: np.ndarray) -> str:
-    """Build restrained monotone RGB curves with distinct shadows and highlights."""
-    target, original = _tone_knots(reference), _tone_knots(source)
-    # Contrast and cast are identifiable approximately. Do not force objects with
-    # inherently different palettes to match pixel-for-pixel.
-    output = np.clip(
-        original + np.clip((target - original) * 0.65, -0.20, 0.20), 0.0, 1.0
-    )
-    channels = []
-    for j, name in enumerate("rgb"):
-        points = [(0.0, float(np.clip(output[0, j] - original[0, j], 0.0, 0.10)))]
-        for x, y in zip(original[:, j], np.maximum.accumulate(output[:, j])):
-            if points[-1][0] + 0.035 < x < 0.965:
-                points.append((float(x), max(points[-1][1], min(0.98, float(y)))))
-        points.append(
-            (
-                1.0,
-                max(
-                    points[-1][1],
-                    float(np.clip(1 + output[-1, j] - original[-1, j], 0.90, 1)),
-                ),
-            )
-        )
-        channels.append(
-            f"{name}='" + " ".join(f"{x:.4f}/{y:.4f}" for x, y in points) + "'"
-        )
-    return "curves=" + ":".join(channels)
 
 
 def motion_filter(motion: Motion, width: int, height: int, frames: int) -> str:
@@ -383,16 +399,16 @@ def _effects(buf: list[np.ndarray], split: int, event: Transition):
     last_a, first_b = buf[split - 1], buf[split]
     for i, image in enumerate(buf):
         p = i / max(1, len(buf) - 1)
-        if event.kind == "dissolve":
-            # Footage near the real shot boundary stays moving. The opposing
-            # image is held briefly; the reference contributes no pixels.
-            yield cv2.addWeighted(
-                image if i < split else last_a,
-                1 - p,
-                first_b if i < split else image,
-                p,
-                0,
+        if event.kind in {"dissolve", "directional_wipe"}:
+            # Footage near the boundary moves; the opposite clip is held
+            # briefly. Apply FilmCraft's mask and linear-light mix to footage only.
+            a, b = (image, first_b) if i < split else (last_a, image)
+            alpha = (
+                filmcraft.wipe_mask(image.shape[1], image.shape[0], event.direction, p)
+                if event.kind == "directional_wipe"
+                else p
             )
+            yield filmcraft.linear_mix(a, b, alpha)
         else:
             distance = abs(i - split + 0.35) / max(
                 1, split if i < split else len(buf) - split

@@ -35,7 +35,7 @@ class Media:
     audio: bool
 
 
-def _run(tool: str, *args: str, timeout: int = 180) -> str:
+def _run(tool: str, *args: str, timeout: int = 180, cwd: Path | None = None) -> str:
     exe = shutil.which(tool)
     if exe is None:
         raise EditError(f"Install FFmpeg (including {tool}) and restart the editor.")
@@ -46,6 +46,7 @@ def _run(tool: str, *args: str, timeout: int = 180) -> str:
             text=True,
             errors="replace",
             timeout=timeout,
+            cwd=cwd,
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
@@ -72,7 +73,7 @@ def _input(path: Path) -> list[str]:
     ]
 
 
-def _ff(*args: str) -> str:
+def _ff(*args: str, cwd: Path | None = None) -> str:
     return _run(
         "ffmpeg",
         "-hide_banner",
@@ -83,6 +84,7 @@ def _ff(*args: str) -> str:
         "2",
         "-y",
         *args,
+        cwd=cwd,
     )
 
 
@@ -343,6 +345,7 @@ def create_edit(
         )
     sources = [_probe(path) for path in footage]
     try:
+        from . import personal_filmcraft as filmcraft
         from . import personal_style as style
     except ImportError as exc:
         raise EditError(
@@ -441,7 +444,16 @@ def create_edit(
                 0.14, max(-0.14, src_visual.saliency[1] - target_visual.saliency[1])
             )
             crop = (0.5 + dx, 0.5 + dy)
-            grade = style.grade_filter(ref_pixels, source_pixels) if color_match else ""
+            computed_grade = (
+                filmcraft.estimate_grade(ref_pixels, source_pixels)
+                if color_match
+                else None
+            )
+            grade = ""
+            if computed_grade is not None:
+                lut = work / f"grade-{i:03}.cube"
+                filmcraft.write_grade_lut(computed_grade, lut)
+                grade = f"lut3d=file={lut.name}:interp=tetrahedral"
             contiguous = (
                 i > 0
                 and assignments[i - 1][0] == source
@@ -460,7 +472,11 @@ def create_edit(
                     "duration": round(duration, 3),
                     "source": source + 1,
                     "source_time": round(start / FPS, 3),
-                    "grade": "RGB curves" if grade else "Off",
+                    "grade": (
+                        "FilmCraft tonal match"
+                        if grade
+                        else "No useful change" if color_match else "Off"
+                    ),
                     "motion": (
                         (
                             "Zoom and pan"
@@ -502,7 +518,8 @@ def create_edit(
                 "19",
                 "-video_track_timescale",
                 "30000",
-                str(video),
+                str(video.resolve()),
+                cwd=work,
             )
             chunks.append(f"file {video.name}\nduration {duration:.9f}\n")
             if soundtrack == "original" and any(s.audio for s in sources):

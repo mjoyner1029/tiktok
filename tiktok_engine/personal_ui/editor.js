@@ -56,6 +56,7 @@ function showStyle(style) {
   const names = {
     hard_cut: "Hard cut",
     dissolve: "Dissolve",
+    directional_wipe: "Directional wipe",
     white_flash: "White flash",
     dip_to_black: "Dip to black",
     whip_blur: "Whip blur",
@@ -67,7 +68,7 @@ function showStyle(style) {
   $("shots").replaceChildren(...style.shots.map((shot, i) => {
     const item = document.createElement("li");
     const transition = style.transitions[i - 1];
-    const entry = transition ? `${names[transition.type]} (${transition.rendered}), ` : "";
+    const entry = transition ? `${names[transition.type] || transition.type}${transition.direction ? " " + transition.direction : ""} (${transition.rendered}), ` : "";
     item.textContent =
       `${shot.time.toFixed(2)}s: ${entry}clip ${shot.source} at ${shot.source_time.toFixed(2)}s, ` +
       `${shot.grade}, motion: ${shot.motion}`;

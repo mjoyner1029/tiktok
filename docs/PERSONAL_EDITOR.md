@@ -45,12 +45,14 @@ port is busy.
 Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
 
 - **Transitions:** Finds hard cuts and tries to distinguish dissolves, flash
-  cuts, short dips to black, and whip-style blur. It looks for specific pixel
-  cues and actually renders supported effects with your footage. If a boundary
+  cuts, short dips to black, whip-style blur, and directional wipes. It looks for specific pixel
+  cues and actually renders supported effects with your footage. Wipes and cross-dissolve blending use adapted FilmCraft render math. If a boundary
   is unclassified, the report marks that it fell back to a cut.
-- **Color:** Estimates separate curves for red, green, and blue per shot,
-  including shadow, midtone, and highlight adjustments. This approximates
-  the look, not a recovered grading preset or exact LUT.
+- **Color:** Uses [adapted FilmCraft code](../third_party/filmcraft/README.md)
+  to compare shadows, midtones and highlights in Oklab. It grades the shot
+  only if the measured color match improves and reduces the cast on pixels
+  likely to be skin tones. It approximates an SDR look, not an original
+  grading preset or an exact LUT.
 - **Framing and movement:** Uses visual activity and texture to rank source
   clips. **Fill** adjusts crop placement with a visual saliency cue and
   applies inferred pan/zoom when the reference shows coherent frame movement.
