@@ -19,6 +19,7 @@ PORT = 11434
 BATCH_SIZE = 6
 MAX_BATCHES = 9
 WALL_LIMIT = 300
+CALL_LIMIT = 110  # Allow initial local model load and two vision encodes.
 MAX_RESPONSE = 1024 * 1024
 MAX_CANDIDATES = 22
 
@@ -429,7 +430,7 @@ def make_plan(
                 _candidate_board(pool, thumbnails, sources),
                 [i + 1 for i in slots],
                 list(range(1, len(pool) + 1)),
-                min(75, max(1, end - time.monotonic())),
+                min(CALL_LIMIT, max(1, end - time.monotonic())),
             )
             reasons.update(_merge_picks(reply, slots, pool, lengths, assignments))
     except PlannerError as exc:
