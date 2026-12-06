@@ -33,12 +33,19 @@ port is busy.
    as its longest shot. The combined upload is capped at 4 GiB, the reference
    at 3 minutes, and each source clip at 30 minutes. Common phone MP4/MOV and
    WebM files are supported.
-3. Keep your clip audio, mute it, or opt into the reference soundtrack if you
+3. Keep your footage’s frame shape or choose **Vertical (9:16)**, **Horizontal**,
+   **Square**, or **Match the reference shape**. Frame shape is independent of
+   the style source. Keep your clip audio, mute it, or opt into the reference soundtrack if you
    have the rights. Choose **Fill** for a center-cropped edit or **Fit** to keep
    the full source frame. Then click **Create edit**.
 4. Preview and download the MP4 or find the rendered file in
    `~/Personal Video Edits`. On a reference with few detected cuts, try **More
    cuts**; on fast movement or flashes that produce false cuts, try **Fewer cuts**.
+
+To try a different style, click **Replace reference (keep my clips)** and
+paste a different TikTok link or select a different file. You can keep the same
+source clips and settings, except the old font override is cleared. Each render reanalyzes the currently selected
+reference; no earlier fingerprint or lettering is reused.
 
 ## Choose the length independently
 
@@ -103,7 +110,7 @@ Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
 
 - **Transitions:** Finds hard cuts and tries to distinguish dissolves, flash
   cuts, short dips to black, whip-style blur, and directional wipes. It looks for specific pixel
-  cues and actually renders supported effects with your footage. Wipes and cross-dissolve blending use adapted FilmCraft render math. If a boundary
+  cues and actually renders supported effects with your footage. A separate detector can restore short in-shot exposure flashes without inserting more cuts. Wipes and cross-dissolve blending use adapted FilmCraft render math. If a boundary
   is unclassified, the report marks that it fell back to a cut.
 - **Color:** Uses [adapted FilmCraft code](../third_party/filmcraft/README.md)
   to compare shadows, midtones and highlights in Oklab. It grades the shot
@@ -116,7 +123,9 @@ Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
   **Fit** preserves the entire frame and disables added pan/zoom. Rules-only mode doesn't infer subjects or story. Optional local AI uses
   visual cues to order the available footage.
 - **Graphics:** Detects one supported layout: persistent paired viewfinder
-  labels across changing shots. It rebuilds the HUD using original graphic
+  labels across changing shots. It measures how wide and heavy the lettering looks,
+  then approximates it with bundled Archivo Black. Supply your own TTF or OTF in
+  **Overlay font file** if you have the original face. It rebuilds the HUD using original graphic
   elements, generic `REC` and your own label instead of copying the reference's
   pixels or wording. Leave the label as `CLIP` or change it before rendering.
 - **Timing and audio:** Uses the reference cut rhythm at 30 fps and renders
@@ -151,3 +160,10 @@ The integration tests send generated reference and source clips through the
 local HTTP entry point and check timing, aspect ratio, audio routing and video
 seeking. Style fixtures check transition classification and encoded output pixels. The URL path uses a mocked download in automated tests; TikTok access
 depends on the link and its availability when you run it.
+
+## Bundled overlay font
+
+[Archivo Black](https://github.com/google/fonts/tree/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl/archivoblack)
+is distributed under the [SIL Open Font License](../tiktok_engine/personal_assets/ArchivoBlack-OFL.txt).
+The built-in match is a visual approximation. The editor does not identify
+an exact original font from flattened video or redraw arbitrary captions.

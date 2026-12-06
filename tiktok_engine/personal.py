@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .personal_edit import (
     DEFAULT_VISION_MODEL,
+    FRAME_SHAPES,
     MAX_CLIPS,
     VISION_MODELS,
     EditError,
@@ -65,20 +66,28 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         "story_note",
         "duration_mode",
         "duration_seconds",
+        "frame_shape",
+        "has_overlay_font",
     }
     if not isinstance(options, dict) or not required <= options.keys() <= allowed:
         raise EditError("Invalid editor options.")
     _validate_duration(
         options.get("duration_mode", "match"), options.get("duration_seconds")
     )
+    font = options.get("has_overlay_font", False)
+    if (
+        type(font) is not bool
+        or options.get("frame_shape", "reference") not in FRAME_SHAPES
+    ):
+        raise EditError("Invalid overlay font or frame shape setting.")
     label = options.get("viewfinder_label", "CLIP")
     if (
         type(options.get("design_match", True)) is not bool
         or not isinstance(label, str)
-        or not re.fullmatch(r"[A-Za-z0-9 _-]{1,12}", label)
+        or not re.fullmatch(r"[A-Za-z0-9 _-]{1,24}", label)
     ):
         raise EditError(
-            "The viewfinder label must be 1 to 12 letters or numbers (spaces, - and _ allowed)."
+            "The viewfinder label must be 1 to 24 letters or numbers (spaces, - and _ allowed)."
         )
     note = options.get("story_note", "")
     if (
@@ -95,7 +104,7 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
     else:
         options["reference_url"] = None
     lengths = options.pop("lengths")
-    offset = 0 if url else 1
+    offset = (0 if url else 1) + int(font)
     if (
         not isinstance(lengths, list)
         or not 1 + offset <= len(lengths) <= MAX_CLIPS + offset
@@ -103,6 +112,8 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         raise EditError(f"Choose a reference and 1 to {MAX_CLIPS} footage clips.")
     if any(type(n) is not int or n < 1 for n in lengths):
         raise EditError("An uploaded file is empty or invalid.")
+    if font and lengths[-1] > 8 * 1024**2:
+        raise EditError("Use a TTF or OTF font under 8 MiB.")
     if sum(lengths) != body_size - size - 4 or sum(lengths) > MAX_UPLOAD:
         raise EditError("The upload size does not match its files.")
     sensitivity = options["sensitivity"]
@@ -264,7 +275,7 @@ class EditorHandler(BaseHTTPRequestHandler):
             return
         raw_length = self.headers.get("Content-Length", "")
         if self.headers.get("Transfer-Encoding") or not re.fullmatch(
-            "[0-9]{1,12}", raw_length
+            "[0-9]{1,24}", raw_length
         ):
             self._json(411, error="A file upload with a known size is required.")
             return
@@ -280,6 +291,15 @@ class EditorHandler(BaseHTTPRequestHandler):
             with tempfile.TemporaryDirectory(prefix="personal-edit-") as tmp:
                 directory = Path(tmp)
                 options, files = read_job(self.rfile, int(raw_length), directory)
+                font = files.pop() if options.pop("has_overlay_font", False) else None
+                if font:
+                    with font.open("rb") as infile:
+                        if infile.read(4) not in (
+                            b"\x00\x01\x00\x00",
+                            b"OTTO",
+                            b"true",
+                        ):
+                            raise EditError("Choose a valid TTF or OTF overlay font.")
                 url = options.pop("reference_url")
                 reference = download_reference(url, directory) if url else files.pop(0)
                 code = secrets.token_hex(16)
@@ -288,6 +308,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                     files,
                     self.server.output / f"{code}.mp4",
                     vision_model=self.server.vision_model,
+                    font_path=font,
                     **options,
                 )
         except EditError as exc:
@@ -325,6 +346,8 @@ def main() -> None:
     if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         parser.error("Install FFmpeg (including ffprobe) before starting the editor.")
     try:
+        from PIL import ImageFont  # noqa: F401
+
         from . import personal_style  # noqa: F401
     except ImportError:
         parser.error(

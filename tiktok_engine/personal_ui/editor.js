@@ -35,6 +35,15 @@ connectDrop("reference-drop", "reference", files => {
   $("reference-choice").hidden = references.length === 0;
   if (references.length) $("link").value = "";
 });
+$("swap-reference").addEventListener("click", () => {
+  references.length = 0;
+  $("link").value = "";
+  $("reference").value = "";
+  $("reference-select").replaceChildren();
+  $("reference-choice").hidden = true;
+  $("overlay-font").value = "";
+  $("link").focus();
+});
 function showFootage() {
   $("footage-list").replaceChildren(...footage.map((file, i) => {
     const item = document.createElement("li");
@@ -64,7 +73,8 @@ function showStyle(style) {
   };
   const effectCount = style.transitions.filter(t => t.rendered === "approximated").length;
   $("style-summary").textContent =
-    `${style.shots.length} shots analyzed · ${effectCount} transition effects approximated. ${style.viewfinder.status}.`;
+    `${style.shots.length} shots analyzed · ${effectCount} transition effects and ${style.flash_times.length} in-shot flashes approximated. ${style.viewfinder.status}.` +
+    (style.viewfinder.font ? ` Font: ${style.viewfinder.font} (${style.viewfinder.font_match}).` : "");
   const plan = style.planning;
   $("planning-summary").textContent = plan.status === "off"
     ? "Shot selection: rules only. Local AI was off."
@@ -107,6 +117,14 @@ $("editor").addEventListener("submit", async event => {
     return;
   }
   const files = url ? [...footage] : [reference, ...footage];
+  const font = $("design-match").checked ? $("overlay-font").files[0] : null;
+  if (font) {
+    if (font.size > 8 * 1024 ** 2) {
+      $("status").textContent = "Use a TTF or OTF font under 8 MiB.";
+      return;
+    }
+    files.push(font);
+  }
   const lengths = files.map(file => file.size);
   if (lengths.reduce((n, size) => n + size, 0) > 4 * 1024 ** 3) {
     $("status").textContent = "The combined upload must be no larger than 4 GB.";
@@ -117,6 +135,8 @@ $("editor").addEventListener("submit", async event => {
     reference_url: url || null,
     soundtrack: $("soundtrack").value,
     framing: $("framing").value,
+    frame_shape: $("frame-shape").value,
+    has_overlay_font: Boolean(font),
     sensitivity: Number($("sensitivity").value),
     color_match: $("color-match").checked,
     design_match: $("design-match").checked,

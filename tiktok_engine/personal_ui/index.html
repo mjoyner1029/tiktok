@@ -20,11 +20,12 @@
       <h2>1. Pick the reference</h2>
       <label for="link">TikTok video or share link</label>
       <input id="link" type="url" placeholder="https://www.tiktok.com/t/…" autocomplete="off">
-      <p class="hint">Or drop reference video files below. Pick one per edit.</p>
+      <p class="hint">Or drop reference video files below. Each edit analyzes the one you choose.</p>
       <label class="drop" id="reference-drop">
         Drop reference videos here or click to browse
         <input type="file" accept="video/*,.mkv,.mov,.mp4,.webm,.avi,.mxf" id="reference" multiple>
       </label>
+      <button type="button" id="swap-reference">Replace reference (keep my clips)</button>
       <label id="reference-choice" hidden>Reference to match
         <select id="reference-select"></select>
       </label>
@@ -58,6 +59,15 @@
             <option value="reference">Use reference audio (if you have rights)</option>
           </select>
         </label>
+        <label>Frame shape
+          <select id="frame-shape">
+            <option value="footage">Use my first clip’s shape</option>
+            <option value="portrait">Vertical (9:16)</option>
+            <option value="landscape">Horizontal (16:9)</option>
+            <option value="square">Square (1:1)</option>
+            <option value="reference">Match the reference shape</option>
+          </select>
+        </label>
         <label>Framing
           <select id="framing">
             <option value="fill">Fill reference frame</option>
@@ -75,8 +85,12 @@
       <label class="check"><input type="checkbox" id="color-match" checked> Match shadows, highlights, and color</label>
       <label class="check"><input type="checkbox" id="design-match" checked> Rebuild a detected viewfinder overlay</label>
       <label class="check">Custom overlay label
-        <input id="overlay-label" type="text" value="CLIP" maxlength="12" pattern="[A-Za-z0-9 _\-]{1,12}">
+        <input id="overlay-label" type="text" value="CLIP" maxlength="24" pattern="[A-Za-z0-9 _\-]{1,24}">
       </label>
+      <label class="check">Overlay font file (optional)
+        <input id="overlay-font" type="file" accept=".ttf,.otf,font/ttf,font/otf">
+      </label>
+      <p class="hint">Otherwise, the editor approximates the reference’s lettering. Supply the original font if you know it.</p>
       <label class="check"><input type="checkbox" id="ai-planning"> Use local AI to choose moments</label>
       <p class="hint">Optional. Requires Ollama and an installed vision model. If unavailable, the editor uses rules and tells you.</p>
       <label class="check" id="story-note-wrap" hidden>Story or moments to prioritize (optional)

@@ -20,6 +20,7 @@ MAX_REFERENCE_SEC = 180
 MAX_OUTPUT_SEC = 180
 AUTO_MAX_SEC = 60
 DURATION_MODES = ("auto", "custom", "match")
+FRAME_SHAPES = ("footage", "reference", "portrait", "landscape", "square")
 MAX_SOURCE_SEC = 1800
 MAX_CLIPS = 24
 MAX_SHOTS = 220
@@ -359,6 +360,7 @@ def _video_filter(
     grade: str = "",
     motion: str = "",
     crop: tuple[float, float] = (0.5, 0.5),
+    flashes: dict[int, float] | None = None,
 ) -> str:
     if framing == "fit":
         framing_filter = (
@@ -389,8 +391,19 @@ def _video_filter(
             "tpad=stop_mode=clone:stop_duration=0.25",
             f"trim=end_frame={frames}",
             "setpts=PTS-STARTPTS",
+            "scale=out_color_matrix=bt709:out_range=tv",
             "format=yuv420p",
         ]
+    )
+    for offset, strength in sorted((flashes or {}).items()):
+        filters.append(
+            f"drawbox=color=white@{strength:.3f}:t=fill:enable='eq(n,{offset})'"
+        )
+    # The concat stream is later decoded under a frame-counted overlay filter.
+    # Constant output color metadata prevents FFmpeg from rebuilding that filter
+    # when adjoining phone clips disagree about pixel tags.
+    filters.append(
+        "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
     )
     return ",".join(filters)
 
@@ -431,6 +444,8 @@ def create_edit(
     vision_model: str = DEFAULT_VISION_MODEL,
     duration_mode: str = "match",
     duration_seconds: float | None = None,
+    frame_shape: str = "reference",
+    font_path: Path | None = None,
 ) -> dict:
     """Analyze the reference style and render an approximation from original footage."""
     if not 1 <= len(footage) <= MAX_CLIPS:
@@ -439,9 +454,11 @@ def create_edit(
         raise EditError("Choose original, silent, or reference audio.")
     if framing not in {"fill", "fit"} or not 0.12 <= sensitivity <= 0.65:
         raise EditError("Invalid framing or cut sensitivity.")
-    if not re.fullmatch(r"[A-Za-z0-9 _-]{1,12}", viewfinder_label):
+    if frame_shape not in FRAME_SHAPES:
+        raise EditError("Choose a supported frame shape.")
+    if not re.fullmatch(r"[A-Za-z0-9 _-]{1,24}", viewfinder_label):
         raise EditError(
-            "Use up to 12 letters, numbers, spaces, hyphens or underscores for the overlay label."
+            "Use up to 24 letters, numbers, spaces, hyphens or underscores for the overlay label."
         )
     if output.suffix.lower() != ".mp4":
         raise EditError("The output filename must end in .mp4.")
@@ -485,8 +502,22 @@ def create_edit(
         raise EditError(
             f"Too many detected shots. Keep the reference below {MAX_SHOTS} shots."
         )
-    viewfinder = style.detect_viewfinder(ref.path) if design_match else None
-    width, height = _dimensions(ref)
+    if font_path and design_match:
+        style.viewfinder_font(font_path)
+    viewfinder = (
+        style.detect_viewfinder(ref.path, ref.width / ref.height)
+        if design_match
+        else None
+    )
+    shape_presets = {
+        "portrait": (1080, 1920),
+        "landscape": (1920, 1080),
+        "square": (1080, 1080),
+    }
+    if frame_shape in shape_presets:
+        width, height = shape_presets[frame_shape]
+    else:
+        width, height = _dimensions(sources[0] if frame_shape == "footage" else ref)
     reference_visuals = [style.describe(pixels[a:b]) for a, b in reference_ranges]
     source_visuals = [
         style.describe(
@@ -548,6 +579,16 @@ def create_edit(
                 events.append(style.Transition(frame, "hard_cut"))
         frame += frames
     windows = style.ranges(events, total)
+    source_flashes = style.find_flash_pulses(pixels)
+    # Transition flashes already occupy these windows. Standalone pulses keep
+    # their own frame position and do not turn into additional cuts.
+    for event in reference_events:
+        if event.kind == "white_flash":
+            source_flashes = {
+                i: strength
+                for i, strength in source_flashes.items()
+                if not event.frame - event.before <= i < event.frame + event.after
+            }
     planning = {"status": "off", "model": None, "selected_shots": 0, "note": ""}
     ai_reasons = {}
     if ai_planning:
@@ -577,6 +618,8 @@ def create_edit(
             "note": plan.issue,
         }
     shot_report = []
+    typeface = None
+    flash_times = []
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".render-", dir=output.parent) as tmp:
         work = Path(tmp)
@@ -589,6 +632,12 @@ def create_edit(
             duration = frames / FPS
             a, b = style_ranges[i]
             ref_pixels = pixels[a:b]
+            flashes = {}
+            for ref_frame, strength in source_flashes.items():
+                if a <= ref_frame < b:
+                    frame_offset = min(frames - 1, (ref_frame - a) * frames // (b - a))
+                    flashes[frame_offset] = max(strength, flashes.get(frame_offset, 0))
+            flash_times.extend(round((ref_t + n) / FPS, 3) for n in sorted(flashes))
             # Keep the decoded source working set bounded. Motion is scored on
             # contiguous frames rather than widely separated stills.
             source_pixels = style.decode(m.path, start / FPS, min(frames, 36))
@@ -646,7 +695,16 @@ def create_edit(
             )
             previous_punch = punch_in
             vf = _video_filter(
-                m, width, height, frames, framing, punch_in, grade, motion, crop
+                m,
+                width,
+                height,
+                frames,
+                framing,
+                punch_in,
+                grade,
+                motion,
+                crop,
+                flashes,
             )
             shot_report.append(
                 {
@@ -745,12 +803,12 @@ def create_edit(
                     plate, transitioned, width, height, total, windows
                 )
                 plate = transitioned
-            args = _input(plate)
+            args = (["-reinit_filter", "0"] if viewfinder else []) + _input(plate)
         audio_index = 1
         if viewfinder:
             overlay = work / "viewfinder.png"
-            style.render_viewfinder(
-                viewfinder, viewfinder_label.upper(), width, height, overlay
+            typeface = style.render_viewfinder(
+                viewfinder, viewfinder_label.upper(), width, height, overlay, font_path
             )
             args += ["-protocol_whitelist", "file", "-f", "image2", "-i", str(overlay)]
             audio_index = 2
@@ -843,15 +901,23 @@ def create_edit(
         "reference_cuts": len(reference_events),
         "width": width,
         "height": height,
+        "frame_shape": frame_shape,
         "cuts": len(lengths) - 1,
         "shot_seconds": [round(n / FPS, 3) for n in lengths],
         "footage_used": len({src for src, _ in assignments}),
         "style": {
             "shots": shot_report,
             "planning": planning,
+            "flash_times": flash_times,
             "viewfinder": {
                 "rendered": viewfinder is not None,
                 "label": viewfinder_label.upper() if viewfinder else None,
+                "font": typeface,
+                "font_match": (
+                    ("supplied font" if font_path else "visual approximation")
+                    if typeface
+                    else None
+                ),
                 "status": (
                     "Rebuilt paired viewfinder labels"
                     if viewfinder

@@ -174,6 +174,23 @@ def _wipe_fit(frames: np.ndarray, start: int, end: int) -> tuple[float, str]:
     return best
 
 
+def find_flash_pulses(rgb: np.ndarray) -> dict[int, float]:
+    """Detect brief exposure peaks inside the same image, not just at cuts."""
+    images = gray(rgb)
+    pulses = {}
+    for i in range(1, len(images) - 1):
+        a, peak, b = images[i - 1 : i + 2].astype(np.float32)
+        if float(np.mean(np.abs(a - b))) > 26:
+            continue
+        surround = (a + b) * 0.5
+        rise = peak - surround
+        avg = float(rise.mean())
+        if avg < 43 or float(np.mean(rise > 28)) < 0.65:
+            continue
+        pulses[i] = round(min(0.9, avg / max(60, 255 - float(surround.mean()))), 3)
+    return pulses
+
+
 def _flow(a: np.ndarray, b: np.ndarray) -> tuple[float, float, float, float] | None:
     points = cv2.goodFeaturesToTrack(a, 60, 0.025, 6)
     if points is None or len(points) < 9:
@@ -540,12 +557,18 @@ class Viewfinder:
     height: float
     left_marks: bool
     right_marks: bool
+    left_width: float = 0.074
+    right_width: float = 0.082
+    ink_weight: float = 0.54
+    reference_aspect: float = 16 / 9
 
 
-def viewfinder_geometry(frames: np.ndarray) -> Viewfinder | None:
+def viewfinder_geometry(
+    frames: np.ndarray, aspect: float = 16 / 9
+) -> Viewfinder | None:
     """Look for a pair of persistent, compact side labels on changing footage.
 
-    Measure geometry only. No OCR, branding, or reference image is retained.
+    Measure geometry and ink coverage. No OCR or source pixels are retained.
     """
     if len(frames) < 8:
         return None
@@ -585,7 +608,18 @@ def viewfinder_geometry(frames: np.ndarray) -> Viewfinder | None:
             if any(abs(s[1] - row) < 0.02 for s in found):
                 continue
             height = float(np.median([b[3] for b in group])) / h
-            found.append(((left if side == "left" else right) / w, row, height))
+            top = min(b[1] for b in group)
+            bottom = max(b[1] + b[3] for b in group)
+            density = float(mask[top:bottom, left:right].mean())
+            found.append(
+                (
+                    (left if side == "left" else right) / w,
+                    row,
+                    height,
+                    (right - left) / w,
+                    density,
+                )
+            )
         return found
 
     left = cluster([b for b in labels if 0.072 < b[4] < 0.31], "left")
@@ -607,10 +641,14 @@ def viewfinder_geometry(frames: np.ndarray) -> Viewfinder | None:
         float(height),
         sum(cx < l[0] and abs(y - cy) < 0.024 for cx, y in marks) >= 2,
         sum(cx > r[0] and abs(y - cy) < 0.024 for cx, y in marks) >= 2,
+        float(l[3]),
+        float(r[3]),
+        float((l[4] + r[4]) / 2),
+        aspect,
     )
 
 
-def detect_viewfinder(path: Path) -> Viewfinder | None:
+def detect_viewfinder(path: Path, aspect: float = 16 / 9) -> Viewfinder | None:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return None
@@ -647,28 +685,95 @@ def detect_viewfinder(path: Path) -> Viewfinder | None:
     if not call.stdout or len(call.stdout) % (384 * 216):
         return None
     return viewfinder_geometry(
-        np.frombuffer(call.stdout, np.uint8).reshape(-1, 216, 384)
+        np.frombuffer(call.stdout, np.uint8).reshape(-1, 216, 384), aspect
     )
 
 
+_BUNDLED_FONT = Path(__file__).with_name("personal_assets") / "ArchivoBlack-Regular.ttf"
+
+
+def viewfinder_font(custom_font: Path | None = None):
+    from PIL import ImageFont
+
+    try:
+        font = ImageFont.truetype(str(custom_font or _BUNDLED_FONT), 96)
+    except OSError as exc:
+        if custom_font:
+            raise EditError(
+                "Could not read that overlay font. Choose a valid TTF or OTF file."
+            ) from exc
+        raise EditError(
+            "The bundled Archivo Black font is missing. Restore the editor assets."
+        ) from exc
+    return font
+
+
 def render_viewfinder(
-    layout: Viewfinder, label: str, width: int, height: int, path: Path
-):
-    # Rebuild a generic HUD from geometry, not from font or pixel extraction.
+    layout: Viewfinder,
+    label: str,
+    width: int,
+    height: int,
+    path: Path,
+    custom_font: Path | None = None,
+) -> str:
+    """Rebuild the label geometry and silhouette with freshly rendered type."""
+    from PIL import Image, ImageDraw
+
+    font = viewfinder_font(custom_font)
+    font_name = " ".join(font.getname())
     overlay = np.zeros((height, width, 4), np.uint8)
-    size = max(0.24, height * layout.height / 23)
-    weight = max(1, round(height * layout.height / 10))
-    y = round(layout.y * height + height * layout.height / 2)
-    font = cv2.FONT_HERSHEY_DUPLEX
     light = (250, 250, 250, 245)
-    border = (0, 0, 0, 165)
-    for value, x, right in [("REC", layout.left, False), (label, layout.right, True)]:
-        pix, _ = cv2.getTextSize(value, font, size, weight)
-        anchor = (round(width * x) - (pix[0] if right else 0), y)
-        cv2.putText(overlay, value, anchor, font, size, border, weight + 2, cv2.LINE_AA)
-        cv2.putText(overlay, value, anchor, font, size, light, weight, cv2.LINE_AA)
+    # Match cap-height without making the labels fill an inappropriate amount
+    # of a portrait export adapted from a landscape reference.
+    ratio = max(
+        1.4,
+        min(
+            5.0, layout.left_width * layout.reference_aspect / max(0.008, layout.height)
+        ),
+    )
+    cap = min(
+        height,
+        max(4, round(min(height * layout.height, width * layout.left_width / ratio))),
+    )
     cy = round(layout.y * height)
-    line = max(1, round(height * layout.height / 5))
+    for value, x, right in [("REC", layout.left, False), (label, layout.right, True)]:
+        box = font.getbbox(value)
+        mask = Image.new("L", (max(1, box[2] - box[0]), max(1, box[3] - box[1])))
+        ImageDraw.Draw(mask).text((-box[0], -box[1]), value, font=font, fill=255)
+        mask = np.asarray(mask)
+        if not custom_font:
+            ink_delta = layout.ink_weight - float(np.mean(mask > 127))
+            amount = min(3, max(0, round(abs(ink_delta) * mask.shape[0] / 5)))
+            if amount:
+                kernel = np.ones((2 * amount + 1, 2 * amount + 1), np.uint8)
+                fn = cv2.dilate if ink_delta > 0 else cv2.erode
+                mask = fn(mask, kernel)
+        native = mask.shape[1] / max(1, mask.shape[0])
+        reference_ratio = ratio
+        if right:
+            reference_ratio = max(
+                1.4,
+                min(
+                    5.0,
+                    layout.right_width
+                    * layout.reference_aspect
+                    / max(0.008, layout.height),
+                ),
+            )
+        wanted_ratio = (
+            native if custom_font else reference_ratio * max(1, len(value)) / 3
+        )
+        tw = max(2, round(min(width * 0.33, cap * wanted_ratio)))
+        alpha = cv2.resize(mask, (tw, cap), interpolation=cv2.INTER_AREA)
+        lx = min(width - tw, max(0, round(x * width) - (tw if right else 0)))
+        ty = min(height - cap, max(0, cy - cap // 2))
+        overlay[ty : ty + cap, lx : lx + tw, :3] = light[:3]
+        overlay[ty : ty + cap, lx : lx + tw, 3] = (
+            alpha.astype(np.uint16) * light[3] // 255
+        ).astype(np.uint8)
+    cy = round(layout.y * height)
+    line = max(1, round(cap / 6))
+    weight = max(1, round(cap / 10))
     for x, enabled, sign in [
         (layout.left, layout.left_marks, -1),
         (layout.right, layout.right_marks, 1),
@@ -694,3 +799,4 @@ def render_viewfinder(
                 )
     if not cv2.imwrite(str(path), overlay):
         raise EditError("Could not save the synthesized viewfinder overlay.")
+    return font_name
