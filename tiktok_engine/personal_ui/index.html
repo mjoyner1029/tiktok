@@ -67,6 +67,11 @@
       <label class="check">Custom overlay label
         <input id="overlay-label" type="text" value="CLIP" maxlength="12" pattern="[A-Za-z0-9 _\-]{1,12}">
       </label>
+      <label class="check"><input type="checkbox" id="ai-planning"> Use local AI to choose moments</label>
+      <p class="hint">Optional. Requires Ollama and an installed vision model. If unavailable, the editor uses rules and tells you.</p>
+      <label class="check" id="story-note-wrap" hidden>Story or moments to prioritize (optional)
+        <textarea id="story-note" rows="2" maxlength="480" placeholder="Lead with an establishing shot, then show the preparation and the reaction."></textarea>
+      </label>
       <button type="submit" id="render">Create edit</button>
       <p id="status" role="status" aria-live="polite"></p>
     </section>
@@ -79,6 +84,7 @@
     <details id="style-report">
       <summary>What matched and what didn’t</summary>
       <p id="style-summary"></p>
+      <p id="planning-summary"></p>
       <h3>Shot and transition plan</h3>
       <ol id="shots"></ol>
       <h3>Not reconstructed</h3>

@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
+DEFAULT_VISION_MODEL = "gemma3:4b"
+VISION_MODELS = ("gemma3:4b", "gemma3:12b", "gemma3:27b")
 FPS = 30
 MAX_REFERENCE_SEC = 180
 MAX_SOURCE_SEC = 1800
@@ -318,6 +320,9 @@ def create_edit(
     color_match: bool = True,
     design_match: bool = True,
     viewfinder_label: str = "CLIP",
+    ai_planning: bool = False,
+    story_note: str = "",
+    vision_model: str = DEFAULT_VISION_MODEL,
 ) -> dict:
     """Analyze the reference style and render an approximation from original footage."""
     if not 1 <= len(footage) <= MAX_CLIPS:
@@ -392,9 +397,36 @@ def create_edit(
         ]
         for v in visuals
     ]
-    assignments = _allocate(
-        lengths, [math.floor(m.duration * FPS + 1e-6) for m in sources], mismatch
-    )
+    capacities = [math.floor(m.duration * FPS + 1e-6) for m in sources]
+    assignments = _allocate(lengths, capacities, mismatch)
+    planning = {"status": "off", "model": None, "selected_shots": 0, "note": ""}
+    ai_reasons = {}
+    if ai_planning:
+        from .personal_vision import make_plan
+
+        plan = make_plan(
+            pixels,
+            ref,
+            sources,
+            boundaries,
+            lengths,
+            assignments,
+            capacities,
+            story_note.strip()[:480],
+            vision_model,
+        )
+        assignments = plan.assignments
+        ai_reasons = plan.reasons
+        planning = {
+            "status": (
+                "ai"
+                if len(ai_reasons) == len(lengths)
+                else "mixed" if ai_reasons else "fallback"
+            ),
+            "model": plan.model,
+            "selected_shots": len(ai_reasons),
+            "note": plan.issue,
+        }
     shot_report = []
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".render-", dir=output.parent) as tmp:
@@ -472,6 +504,8 @@ def create_edit(
                     "duration": round(duration, 3),
                     "source": source + 1,
                     "source_time": round(start / FPS, 3),
+                    "selection": "local_vision" if i in ai_reasons else "rules",
+                    "selection_reason": ai_reasons.get(i, ""),
                     "grade": (
                         "FilmCraft tonal match"
                         if grade
@@ -661,6 +695,7 @@ def create_edit(
         "footage_used": len({src for src, _ in assignments}),
         "style": {
             "shots": shot_report,
+            "planning": planning,
             "viewfinder": {
                 "rendered": viewfinder is not None,
                 "label": viewfinder_label.upper() if viewfinder else None,
@@ -699,7 +734,7 @@ def create_edit(
                 "Original filter or LUT presets",
                 "Exact retiming or speed ramps",
                 "Speech captions, logos and other custom graphics",
-                "Semantic shot/story choice",
+                "Dialogue understanding or transcription; local AI sees still frames only",
                 "Reference music and sound effects unless reference soundtrack is selected",
                 "Transitions without a confident supported visual cue",
             ],

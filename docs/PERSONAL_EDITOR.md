@@ -40,6 +40,47 @@ port is busy.
    `~/Personal Video Edits`. On a reference with few detected cuts, try **More
    cuts**; on fast movement or flashes that produce false cuts, try **Fewer cuts**.
 
+## Optional: local AI shot selection
+
+The standard editor uses no model. To use a local vision model for choosing
+moments, install [Ollama](https://ollama.com/download) and start it in
+[local-only mode](https://docs.ollama.com/faq#how-do-i-disable-ollama-cloud).
+When running it from Terminal, quit an already running Ollama app first, then:
+
+```sh
+OLLAMA_NO_CLOUD=1 ollama serve
+```
+
+In another Terminal, download the [Gemma 3 4B vision model](https://ollama.com/library/gemma3:4b)
+once. This fetches model weights; it does not upload your footage.
+
+```sh
+ollama pull gemma3:4b
+```
+
+Launch Reference Cut as usual, then check **Use local AI to choose moments**.
+An optional story note can call out the action or sequence you care about.
+Use `--vision-model gemma3:12b` or `--vision-model gemma3:27b` when launching
+if you already installed that local model and have the memory to run it.
+
+The model sees numbered still contact sheets of reference moments and usable
+windows in your clips. It proposes an ordered sequence (e.g., wide shot →
+action → detail → reaction) from those windows. It cannot set file paths,
+run commands, invent footage, or change the reference rhythm. The editor
+validates candidate IDs and rejects any short or overlapping source ranges,
+then renders through the same color, motion, transition and audio pipeline.
+Expand **What matched and what didn’t** to see which selections came from
+the model and where it fell back to rules. The model sees visuals only;
+it does not transcribe dialogue, listen to audio, or replace a professional editor.
+
+AI is opt-in per edit. It only calls the trusted Ollama service on
+`127.0.0.1:11434` and uses whitelisted, locally installed vision models
+(no hosted model IDs or external callbacks). Don't substitute a proxy
+or run Ollama on an exposed interface. If the service or model is missing,
+times out, or returns unusable choices, the rules-based editor makes the
+remaining selections. For long references, the model considers up to 54
+shots within its planning budget. Rendering is separate and may take longer.
+
 ## What gets matched
 
 Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
@@ -56,8 +97,8 @@ Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
 - **Framing and movement:** Uses visual activity and texture to rank source
   clips. **Fill** adjusts crop placement with a visual saliency cue and
   applies inferred pan/zoom when the reference shows coherent frame movement.
-  **Fit** preserves the entire frame and disables added pan/zoom. This isn't
-  subject recognition and doesn't understand the story.
+  **Fit** preserves the entire frame and disables added pan/zoom. Rules-only mode doesn't infer subjects or story. Optional local AI uses
+  visual cues to order the available footage.
 - **Graphics:** Detects one supported layout: persistent paired viewfinder
   labels across changing shots. It rebuilds the HUD using original graphic
   elements, generic `REC` and your own label instead of copying the reference's
@@ -77,8 +118,9 @@ transitions are ambiguous. It does not promise an exact match. Inspect the
 preview and the report before using the result.
 
 The server binds only to `127.0.0.1`. The browser uploads files to the local
-process, not a cloud service. Only public reference links trigger a network
-request; your footage and MP4s are not sent to TikTok or an AI provider.
+process, not a cloud service. Public reference links are downloaded from TikTok. Optional AI sends stills
+only to the local loopback Ollama service. Your footage and MP4s are not
+sent to a hosted AI provider.
 Inputs and intermediate files are temporary; successful MP4s stay on disk.
 This is not a public deployment profile. Don't reverse-proxy it or expose it
 to other computers.

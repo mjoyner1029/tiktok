@@ -65,13 +65,18 @@ function showStyle(style) {
   const effectCount = style.transitions.filter(t => t.rendered === "approximated").length;
   $("style-summary").textContent =
     `${style.shots.length} shots analyzed · ${effectCount} transition effects approximated. ${style.viewfinder.status}.`;
+  const plan = style.planning;
+  $("planning-summary").textContent = plan.status === "off"
+    ? "Shot selection: rules only. Local AI was off."
+    : `Local AI selected ${plan.selected_shots} of ${style.shots.length} shots (${plan.model}). ${plan.note}`;
   $("shots").replaceChildren(...style.shots.map((shot, i) => {
     const item = document.createElement("li");
     const transition = style.transitions[i - 1];
     const entry = transition ? `${names[transition.type] || transition.type}${transition.direction ? " " + transition.direction : ""} (${transition.rendered}), ` : "";
     item.textContent =
       `${shot.time.toFixed(2)}s: ${entry}clip ${shot.source} at ${shot.source_time.toFixed(2)}s, ` +
-      `${shot.grade}, motion: ${shot.motion}`;
+      `${shot.grade}, motion: ${shot.motion}` +
+      (shot.selection === "local_vision" ? `. AI pick${shot.selection_reason ? ": " + shot.selection_reason : ""}` : "");
     return item;
   }));
   $("unmatched").replaceChildren(...style.not_reconstructed.map(label => {
@@ -81,6 +86,9 @@ function showStyle(style) {
   }));
 }
 
+$("ai-planning").addEventListener("change", () => {
+  $("story-note-wrap").hidden = !$("ai-planning").checked;
+});
 $("editor").addEventListener("submit", async event => {
   event.preventDefault();
   if ($("render").disabled) return;
@@ -104,13 +112,17 @@ $("editor").addEventListener("submit", async event => {
     sensitivity: Number($("sensitivity").value),
     color_match: $("color-match").checked,
     design_match: $("design-match").checked,
-    viewfinder_label: $("overlay-label").value.trim() || "CLIP"
+    viewfinder_label: $("overlay-label").value.trim() || "CLIP",
+    ai_planning: $("ai-planning").checked,
+    story_note: $("ai-planning").checked ? $("story-note").value.trim() : ""
   }));
   const header = new DataView(new ArrayBuffer(4));
   header.setUint32(0, manifest.byteLength);
   $("render").disabled = true;
   $("result").hidden = true;
-  $("status").textContent = "Analyzing transitions, motion and color, then rendering. Keep this tab open.";
+  $("status").textContent = $("ai-planning").checked
+    ? "Choosing footage with local AI, then rendering. Keep this tab open."
+    : "Analyzing transitions, motion and color, then rendering. Keep this tab open.";
   try {
     const response = await fetch("/edit", {
       method: "POST",

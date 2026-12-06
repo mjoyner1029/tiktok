@@ -16,7 +16,13 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .personal_edit import MAX_CLIPS, EditError, create_edit
+from .personal_edit import (
+    DEFAULT_VISION_MODEL,
+    MAX_CLIPS,
+    VISION_MODELS,
+    EditError,
+    create_edit,
+)
 from .personal_links import download_reference, tiktok_video_url
 
 HOST = "127.0.0.1"
@@ -51,7 +57,12 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         "framing",
         "color_match",
     }
-    allowed = required | {"design_match", "viewfinder_label"}
+    allowed = required | {
+        "design_match",
+        "viewfinder_label",
+        "ai_planning",
+        "story_note",
+    }
     if not isinstance(options, dict) or not required <= options.keys() <= allowed:
         raise EditError("Invalid editor options.")
     label = options.get("viewfinder_label", "CLIP")
@@ -63,6 +74,13 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         raise EditError(
             "The viewfinder label must be 1 to 12 letters or numbers (spaces, - and _ allowed)."
         )
+    note = options.get("story_note", "")
+    if (
+        type(options.get("ai_planning", False)) is not bool
+        or not isinstance(note, str)
+        or len(note) > 480
+    ):
+        raise EditError("Invalid local AI planning settings.")
     url = options["reference_url"]
     if url is not None and not isinstance(url, str):
         raise EditError("Invalid reference link.")
@@ -105,11 +123,14 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
 
 
 class EditorServer(ThreadingHTTPServer):
-    def __init__(self, port: int, output: Path):
+    def __init__(
+        self, port: int, output: Path, vision_model: str = DEFAULT_VISION_MODEL
+    ):
         super().__init__((HOST, port), EditorHandler)
         self.origin = f"http://{HOST}:{self.server_port}"
         self.token = secrets.token_hex(32)
         self.output = output.resolve()
+        self.vision_model = vision_model
         self.jobs = threading.Lock()
 
 
@@ -257,7 +278,11 @@ class EditorHandler(BaseHTTPRequestHandler):
                 reference = download_reference(url, directory) if url else files.pop(0)
                 code = secrets.token_hex(16)
                 profile = create_edit(
-                    reference, files, self.server.output / f"{code}.mp4", **options
+                    reference,
+                    files,
+                    self.server.output / f"{code}.mp4",
+                    vision_model=self.server.vision_model,
+                    **options,
                 )
         except EditError as exc:
             status, response = 422, {"error": str(exc)}
@@ -282,6 +307,12 @@ def main() -> None:
     parser.add_argument(
         "--output-dir", type=Path, default=Path.home() / "Personal Video Edits"
     )
+    parser.add_argument(
+        "--vision-model",
+        choices=VISION_MODELS,
+        default=DEFAULT_VISION_MODEL,
+        help="Installed local Ollama model used only when AI planning is enabled",
+    )
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("Choose a valid local port.")
@@ -295,7 +326,7 @@ def main() -> None:
         )
     try:
         args.output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        server = EditorServer(args.port, args.output_dir)
+        server = EditorServer(args.port, args.output_dir, args.vision_model)
     except OSError as exc:
         parser.exit(1, f"Could not start the local editor: {exc}\n")
     with server:
