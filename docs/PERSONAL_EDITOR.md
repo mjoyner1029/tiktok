@@ -9,7 +9,10 @@ From the repository root, with Python 3.10+ and Homebrew available:
 
 ```sh
 brew install ffmpeg yt-dlp
-python3 -m tiktok_engine.personal
+python3 -m venv .personal-venv
+source .personal-venv/bin/activate
+python -m pip install -r requirements-personal.txt
+python -m tiktok_engine.personal
 ```
 
 Open **http://127.0.0.1:8765** on that Mac. FFmpeg is required; yt-dlp is needed
@@ -39,16 +42,37 @@ port is busy.
 
 ## What gets matched
 
-The editor detects hard cuts and uses their shot lengths as the output timeline,
-rounded to 30 fps. It uses the reference's shape and makes conservative
-per-shot brightness/saturation adjustments. It spreads the selected windows
-across your clips, without looping or repeating source time. With contiguous
-clips from one source and **Fill**, it can use a small alternating punch-in so
-the edit doesn't just reproduce a continuous take. It doesn't select footage
-based on story or subjects, copy the reference's text or graphics, generate
-captions, or reproduce custom effects, transitions, or camera motion. Pacing
-follows detected cuts, not independent beat detection; timing is approximate
-when a cut is ambiguous or shorter than about a quarter second.
+Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
+
+- **Transitions:** Finds hard cuts and tries to distinguish dissolves, flash
+  cuts, short dips to black, and whip-style blur. It looks for specific pixel
+  cues and actually renders supported effects with your footage. If a boundary
+  is unclassified, the report marks that it fell back to a cut.
+- **Color:** Estimates separate curves for red, green, and blue per shot,
+  including shadow, midtone, and highlight adjustments. This approximates
+  the look, not a recovered grading preset or exact LUT.
+- **Framing and movement:** Uses visual activity and texture to rank source
+  clips. **Fill** adjusts crop placement with a visual saliency cue and
+  applies inferred pan/zoom when the reference shows coherent frame movement.
+  **Fit** preserves the entire frame and disables added pan/zoom. This isn't
+  subject recognition and doesn't understand the story.
+- **Graphics:** Detects one supported layout: persistent paired viewfinder
+  labels across changing shots. It rebuilds the HUD using original graphic
+  elements, generic `REC` and your own label instead of copying the reference's
+  pixels or wording. Leave the label as `CLIP` or change it before rendering.
+- **Timing and audio:** Uses reference shot boundaries at 30 fps and renders
+  effects inside the timeline without reducing its length. You can opt into
+  the reference soundtrack; otherwise its music and effects aren't copied.
+  The editor doesn't infer a new sound design track.
+- **Review:** Expand **What matched and what didn’t** under the preview. It lists
+  the actual source clip and offset, grade and motion choices, and how each
+  transition was handled.
+
+A finished video doesn't reveal its original project, raw footage, plugins,
+fonts, or exact speed curves. The current matcher does not reconstruct
+captions, custom overlays beyond the supported HUD, arbitrary effects, or exact speed ramps, and some
+transitions are ambiguous. It does not promise an exact match. Inspect the
+preview and the report before using the result.
 
 The server binds only to `127.0.0.1`. The browser uploads files to the local
 process, not a cloud service. Only public reference links trigger a network
@@ -60,10 +84,10 @@ to other computers.
 ## Run the offline checks
 
 ```sh
-python3 -m unittest discover -s tests_personal -v
+python -m unittest discover -s tests_personal -v
 ```
 
 The integration tests send generated reference and source clips through the
 local HTTP entry point and check timing, aspect ratio, audio routing and video
-seeking. The URL path uses a mocked download in automated tests; TikTok access
+seeking. Style fixtures check transition classification and encoded output pixels. The URL path uses a mocked download in automated tests; TikTok access
 depends on the link and its availability when you run it.

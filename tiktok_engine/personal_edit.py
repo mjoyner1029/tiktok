@@ -6,11 +6,11 @@ import json
 import math
 import re
 import shutil
-import statistics
 import subprocess
 import tempfile
 import wave
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 
 FPS = 30
@@ -176,35 +176,9 @@ def _detect_cuts(path: Path, sensitivity: float) -> list[float]:
     return [float(t) for t in re.findall(r"pts_time:([-+\deE.]+)", output)]
 
 
-def _tone(
-    path: Path, start: float = 0, duration: float = 12
-) -> tuple[float, float] | None:
-    data = _ff(
-        "-ss",
-        f"{start:.6f}",
-        *_input(path),
-        "-map",
-        "0:V:0",
-        "-an",
-        "-sn",
-        "-t",
-        f"{duration:.6f}",
-        "-vf",
-        "scale=64:64,format=yuv420p,fps=4:start_time=0:round=up,signalstats,metadata=print:file=-",
-        "-f",
-        "null",
-        "-",
-    )
-    luma, saturation = (
-        [float(v) for v in re.findall(rf"lavfi\.signalstats\.{k}=([\d.]+)", data)]
-        for k in ("YAVG", "SATAVG")
-    )
-    if not luma or not saturation:
-        return None
-    return statistics.median(luma), statistics.median(saturation)
-
-
-def _allocate(lengths: list[int], capacities: list[int]) -> list[tuple[int, int]]:
+def _allocate(
+    lengths: list[int], capacities: list[int], mismatch: list[list[float]] | None = None
+) -> list[tuple[int, int]]:
     """Allocate whole shots without looping or using source frames twice."""
     if sum(capacities) < sum(lengths):
         raise EditError(
@@ -228,7 +202,13 @@ def _allocate(lengths: list[int], capacities: list[int]) -> list[tuple[int, int]
             )
             if balance:
                 source = min(
-                    choices, key=lambda i: (i in neighbors, clips_used[i], left[i], i)
+                    choices,
+                    key=lambda i: (
+                        i in neighbors,
+                        (mismatch[slot][i] if mismatch else 0.0) + clips_used[i] * 0.20,
+                        left[i],
+                        i,
+                    ),
                 )
             else:
                 source = min(choices, key=lambda i: (left[i], i in neighbors, i))
@@ -265,9 +245,10 @@ def _video_filter(
     height: int,
     frames: int,
     framing: str,
-    reference_tone: tuple[float, float] | None,
-    source_tone: tuple[float, float] | None,
     punch_in: bool = False,
+    grade: str = "",
+    motion: str = "",
+    crop: tuple[float, float] = (0.5, 0.5),
 ) -> str:
     if framing == "fit":
         framing_filter = (
@@ -277,7 +258,7 @@ def _video_filter(
     else:
         framing_filter = (
             f"scale={width}:{height}:force_original_aspect_ratio=increase:"
-            f"force_divisible_by=2,crop={width}:{height}"
+            f"force_divisible_by=2,crop={width}:{height}:(iw-ow)*{crop[0]:.3f}:(ih-oh)*{crop[1]:.3f}"
         )
     filters = [
         f"scale={max(2, (media.width // 2) * 2)}:{max(2, (media.height // 2) * 2)}",
@@ -289,12 +270,10 @@ def _video_filter(
         filters.extend(
             ["scale=ceil(iw*1.08/2)*2:ceil(ih*1.08/2)*2", f"crop={width}:{height}"]
         )
-    if reference_tone and source_tone:
-        bright = min(
-            0.08, max(-0.08, (reference_tone[0] - source_tone[0]) / 255 * 0.55)
-        )
-        sat = min(1.3, max(0.7, 1 + (reference_tone[1] - source_tone[1]) / 128))
-        filters.append(f"eq=brightness={bright:.4f}:saturation={sat:.4f}")
+    if motion:
+        filters.extend(["setsar=1", motion])
+    if grade:
+        filters.extend(["format=gbrp", grade])
     filters.extend(
         [
             "tpad=stop_mode=clone:stop_duration=0.25",
@@ -335,14 +314,20 @@ def create_edit(
     sensitivity: float = 0.30,
     framing: str = "fill",
     color_match: bool = True,
+    design_match: bool = True,
+    viewfinder_label: str = "CLIP",
 ) -> dict:
-    """Render the selected reference's cuts using only the supplied original video."""
+    """Analyze the reference style and render an approximation from original footage."""
     if not 1 <= len(footage) <= MAX_CLIPS:
         raise EditError(f"Choose 1 to {MAX_CLIPS} footage clips.")
     if soundtrack not in {"original", "silent", "reference"}:
         raise EditError("Choose original, silent, or reference audio.")
     if framing not in {"fill", "fit"} or not 0.12 <= sensitivity <= 0.65:
         raise EditError("Invalid framing or cut sensitivity.")
+    if not re.fullmatch(r"[A-Za-z0-9 _-]{1,12}", viewfinder_label):
+        raise EditError(
+            "Use up to 12 letters, numbers, spaces, hyphens or underscores for the overlay label."
+        )
     if output.suffix.lower() != ".mp4":
         raise EditError("The output filename must end in .mp4.")
     if output.resolve() in {p.resolve() for p in [reference, *footage]}:
@@ -357,12 +342,57 @@ def create_edit(
             "This reference has no soundtrack. Choose original audio or mute."
         )
     sources = [_probe(path) for path in footage]
-    lengths = _reference_shots(ref.duration, _detect_cuts(ref.path, sensitivity))
-    assignments = _allocate(
-        lengths, [math.floor(m.duration * FPS + 1e-6) for m in sources]
-    )
+    try:
+        from . import personal_style as style
+    except ImportError as exc:
+        raise EditError(
+            "Install requirements-personal.txt to enable the local style analysis."
+        ) from exc
+    total = round(ref.duration * FPS)
+    if total < MIN_SHOT_FRAMES:
+        raise EditError("The reference needs at least a quarter second of video.")
+    pixels = style.decode(ref.path, 0, total)
+    if len(pixels) < total - 1:
+        raise EditError(
+            "The reference ended earlier than its stated duration. Try a local MP4 export."
+        )
+    baseline = _reference_shots(ref.duration, _detect_cuts(ref.path, sensitivity))
+    cut_frames = []
+    for length in baseline[:-1]:
+        cut_frames.append((cut_frames[-1] if cut_frames else 0) + length)
+    events = style.analyze_boundaries(pixels, cut_frames)
+    boundaries = [0, *[e.frame for e in events], total]
+    lengths = [b - a for a, b in pairwise(boundaries)]
+    if len(lengths) > MAX_SHOTS:
+        raise EditError(
+            f"Too many detected shots. Keep the reference below {MAX_SHOTS} shots."
+        )
+    windows = style.ranges(events, total)
+    viewfinder = style.detect_viewfinder(ref.path) if design_match else None
     width, height = _dimensions(ref)
-    total = sum(lengths)
+    visuals = [style.describe(pixels[a:b]) for a, b in pairwise(boundaries)]
+    source_visuals = [
+        style.describe(
+            style.decode(
+                m.path,
+                min(2.0, m.duration * 0.18),
+                max(1, min(25, round(m.duration * FPS * 0.75))),
+            )
+        )
+        for m in sources
+    ]
+    mismatch = [
+        [
+            abs(math.log1p(v.activity) - math.log1p(o.activity))
+            + abs(math.log1p(v.detail) - math.log1p(o.detail)) * 0.5
+            for o in source_visuals
+        ]
+        for v in visuals
+    ]
+    assignments = _allocate(
+        lengths, [math.floor(m.duration * FPS + 1e-6) for m in sources], mismatch
+    )
+    shot_report = []
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".render-", dir=output.parent) as tmp:
         work = Path(tmp)
@@ -373,17 +403,79 @@ def create_edit(
         for i, ((source, start), frames) in enumerate(zip(assignments, lengths)):
             m = sources[source]
             duration = frames / FPS
-            ref_tone = _tone(ref.path, ref_t / FPS, duration) if color_match else None
-            src_tone = _tone(m.path, start / FPS, duration) if ref_tone else None
+            ref_pixels = pixels[ref_t : ref_t + frames]
+            # Keep the decoded source working set bounded. Motion is scored on
+            # contiguous frames rather than widely separated stills.
+            source_pixels = style.decode(m.path, start / FPS, min(frames, 36))
+            wanted_motion = style.measure_motion(ref_pixels)
+            existing_motion = style.measure_motion(source_pixels)
+
+            scale_motion = min(2, frames / len(source_pixels))
+
+            def difference(wanted, existing, scale=scale_motion):
+                if not wanted:
+                    return 0.0
+                residual = wanted - existing * scale
+                return (
+                    residual
+                    if residual * wanted > 0 and abs(residual) >= 0.025
+                    else 0.0
+                )
+
+            correction = style.Motion(
+                difference(wanted_motion.zoom, existing_motion.zoom),
+                difference(wanted_motion.x, existing_motion.x),
+                difference(wanted_motion.y, existing_motion.y),
+            )
+            motion = (
+                style.motion_filter(correction, width, height, frames)
+                if framing == "fill"
+                else ""
+            )
+            src_visual = style.describe(source_pixels)
+            target_visual = visuals[i]
+            dx = min(
+                0.14, max(-0.14, src_visual.saliency[0] - target_visual.saliency[0])
+            )
+            dy = min(
+                0.14, max(-0.14, src_visual.saliency[1] - target_visual.saliency[1])
+            )
+            crop = (0.5 + dx, 0.5 + dy)
+            grade = style.grade_filter(ref_pixels, source_pixels) if color_match else ""
             contiguous = (
                 i > 0
                 and assignments[i - 1][0] == source
                 and start - assignments[i - 1][1] - lengths[i - 1] < 5
             )
-            punch_in = contiguous and framing == "fill" and not previous_punch
+            punch_in = (
+                contiguous and framing == "fill" and not previous_punch and not motion
+            )
             previous_punch = punch_in
             vf = _video_filter(
-                m, width, height, frames, framing, ref_tone, src_tone, punch_in
+                m, width, height, frames, framing, punch_in, grade, motion, crop
+            )
+            shot_report.append(
+                {
+                    "time": round(ref_t / FPS, 3),
+                    "duration": round(duration, 3),
+                    "source": source + 1,
+                    "source_time": round(start / FPS, 3),
+                    "grade": "RGB curves" if grade else "Off",
+                    "motion": (
+                        (
+                            "Zoom and pan"
+                            if correction.zoom and (correction.x or correction.y)
+                            else "Zoom" if correction.zoom else "Pan"
+                        )
+                        if motion
+                        else "Punch-in fallback" if punch_in else "None applied"
+                    ),
+                    "crop": (
+                        [round(value, 3) for value in crop]
+                        if framing == "fill"
+                        else None
+                    ),
+                }
             )
             video = work / f"shot-{i:03}.mp4"
             _ff(
@@ -430,6 +522,37 @@ def create_edit(
             "-i",
             str(playlist),
         ]
+        if windows or viewfinder:
+            # Normalize the edit list into an MP4 first. Decoding directly from
+            # a concat demuxer can drop reordered frames at short GOP boundaries.
+            plate = work / "assembled.mp4"
+            _ff(
+                *args,
+                "-map",
+                "0:v:0",
+                "-map_metadata",
+                "-1",
+                "-c:v",
+                "copy",
+                "-t",
+                f"{total / FPS:.6f}",
+                str(plate),
+            )
+            if windows:
+                transitioned = work / "transitioned.mp4"
+                style.render_transitions(
+                    plate, transitioned, width, height, total, windows
+                )
+                plate = transitioned
+            args = _input(plate)
+        audio_index = 1
+        if viewfinder:
+            overlay = work / "viewfinder.png"
+            style.render_viewfinder(
+                viewfinder, viewfinder_label.upper(), width, height, overlay
+            )
+            args += ["-protocol_whitelist", "file", "-f", "image2", "-i", str(overlay)]
+            audio_index = 2
         audio = work / "soundtrack.wav"
         if audio_chunks:
             with wave.open(str(audio), "wb") as out:
@@ -440,9 +563,44 @@ def create_edit(
             args += ["-i", str(audio)]
         elif soundtrack == "reference":
             args += _input(ref.path)
-        args += ["-map", "0:v:0", "-map_metadata", "-1", "-c:v", "copy"]
+        if viewfinder:
+            args += [
+                "-filter_complex_threads",
+                "2",
+                "-filter_complex",
+                "[0:v:0]settb=1/30000,setpts=N*1000[plate];[plate][1:v:0]overlay=format=yuv420:eof_action=repeat[styled]",
+                "-map",
+                "[styled]",
+                "-map_metadata",
+                "-1",
+                "-c:v",
+                "libx264",
+                "-threads",
+                "2",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "18",
+                "-r",
+                str(FPS),
+                "-fps_mode",
+                "cfr",
+                "-video_track_timescale",
+                "30000",
+            ]
+        else:
+            args += ["-map", "0:v:0", "-map_metadata", "-1", "-c:v", "copy"]
         if audio_chunks or soundtrack == "reference":
-            args += ["-map", "1:a:0", "-af", "apad", "-c:a", "aac", "-b:a", "192k"]
+            args += [
+                "-map",
+                f"{audio_index}:a:0",
+                "-af",
+                "apad",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+            ]
         tmp_output = work / "result.mp4"
         _ff(
             *args,
@@ -452,6 +610,23 @@ def create_edit(
             "+faststart",
             str(tmp_output),
         )
+        count = _run(
+            "ffprobe",
+            "-v",
+            "error",
+            "-select_streams",
+            "V:0",
+            "-show_entries",
+            "stream=nb_frames",
+            "-of",
+            "csv=p=0",
+            *_input(tmp_output),
+        ).strip()
+        if count != str(total):
+            raise EditError(
+                f"Render timing check failed ({count or 'unknown'} of {total} frames). "
+                "No partial edit was saved."
+            )
         tmp_output.chmod(0o600)
         # Atomic publication that cannot overwrite a file created during the render.
         try:
@@ -467,4 +642,49 @@ def create_edit(
         "cuts": len(lengths) - 1,
         "shot_seconds": [round(n / FPS, 3) for n in lengths],
         "footage_used": len({src for src, _ in assignments}),
+        "style": {
+            "shots": shot_report,
+            "viewfinder": {
+                "rendered": viewfinder is not None,
+                "label": viewfinder_label.upper() if viewfinder else None,
+                "status": (
+                    "Rebuilt paired viewfinder labels"
+                    if viewfinder
+                    else (
+                        "No supported viewfinder layout was detected"
+                        if design_match
+                        else "Disabled"
+                    )
+                ),
+            },
+            "transitions": [
+                {
+                    "time": round(event.frame / FPS, 3),
+                    "type": event.kind,
+                    "rendered": (
+                        "approximated"
+                        if any(t is event for _, _, t in windows)
+                        else (
+                            "cut"
+                            if event.kind == "hard_cut"
+                            else "unclassified: cut fallback"
+                        )
+                    ),
+                    "span_sec": next(
+                        (round((b - a) / FPS, 3) for a, b, t in windows if t is event),
+                        0,
+                    ),
+                    "direction": event.direction or None,
+                }
+                for event in events
+            ],
+            "not_reconstructed": [
+                "Original filter or LUT presets",
+                "Exact retiming or speed ramps",
+                "Speech captions, logos and other custom graphics",
+                "Semantic shot/story choice",
+                "Reference music and sound effects unless reference soundtrack is selected",
+                "Transitions without a confident supported visual cue",
+            ],
+        },
     }

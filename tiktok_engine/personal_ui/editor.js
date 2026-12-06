@@ -52,6 +52,34 @@ connectDrop("footage-drop", "footage", files => {
   showFootage();
 });
 
+function showStyle(style) {
+  const names = {
+    hard_cut: "Hard cut",
+    dissolve: "Dissolve",
+    white_flash: "White flash",
+    dip_to_black: "Dip to black",
+    whip_blur: "Whip blur",
+    unclassified: "Unclassified transition"
+  };
+  const effectCount = style.transitions.filter(t => t.rendered === "approximated").length;
+  $("style-summary").textContent =
+    `${style.shots.length} shots analyzed · ${effectCount} transition effects approximated. ${style.viewfinder.status}.`;
+  $("shots").replaceChildren(...style.shots.map((shot, i) => {
+    const item = document.createElement("li");
+    const transition = style.transitions[i - 1];
+    const entry = transition ? `${names[transition.type]} (${transition.rendered}), ` : "";
+    item.textContent =
+      `${shot.time.toFixed(2)}s: ${entry}clip ${shot.source} at ${shot.source_time.toFixed(2)}s, ` +
+      `${shot.grade}, motion: ${shot.motion}`;
+    return item;
+  }));
+  $("unmatched").replaceChildren(...style.not_reconstructed.map(label => {
+    const item = document.createElement("li");
+    item.textContent = label;
+    return item;
+  }));
+}
+
 $("editor").addEventListener("submit", async event => {
   event.preventDefault();
   if ($("render").disabled) return;
@@ -73,13 +101,15 @@ $("editor").addEventListener("submit", async event => {
     soundtrack: $("soundtrack").value,
     framing: $("framing").value,
     sensitivity: Number($("sensitivity").value),
-    color_match: $("color-match").checked
+    color_match: $("color-match").checked,
+    design_match: $("design-match").checked,
+    viewfinder_label: $("overlay-label").value.trim() || "CLIP"
   }));
   const header = new DataView(new ArrayBuffer(4));
   header.setUint32(0, manifest.byteLength);
   $("render").disabled = true;
   $("result").hidden = true;
-  $("status").textContent = "Preparing files and rendering locally. Keep this tab open.";
+  $("status").textContent = "Analyzing transitions, motion and color, then rendering. Keep this tab open.";
   try {
     const response = await fetch("/edit", {
       method: "POST",
@@ -94,6 +124,7 @@ $("editor").addEventListener("submit", async event => {
     const {duration, cuts, width, height, footage_used} = data.profile;
     $("profile").textContent =
       `${duration.toFixed(1)}s · ${cuts} detected reference cuts · ${width} × ${height} · ${footage_used} footage clips used`;
+    showStyle(data.profile.style);
     $("video").src = data.video;
     $("download").href = data.video;
     $("result").hidden = false;

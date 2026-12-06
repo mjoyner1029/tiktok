@@ -13,7 +13,7 @@
   <header>
     <p class="eyebrow">PRIVATE VIDEO EDITOR</p>
     <h1>Reference Cut</h1>
-    <p>Give it a reference. Make the edit with your footage.</p>
+    <p>Analyze a reference and apply its editing cues to your footage.</p>
   </header>
   <form id="editor">
     <section>
@@ -62,7 +62,11 @@
           </select>
         </label>
       </div>
-      <label class="check"><input type="checkbox" id="color-match" checked> Match brightness and saturation</label>
+      <label class="check"><input type="checkbox" id="color-match" checked> Match shadows, highlights, and color</label>
+      <label class="check"><input type="checkbox" id="design-match" checked> Rebuild a detected viewfinder overlay</label>
+      <label class="check">Custom overlay label
+        <input id="overlay-label" type="text" value="CLIP" maxlength="12" pattern="[A-Za-z0-9 _\-]{1,12}">
+      </label>
       <button type="submit" id="render">Create edit</button>
       <p id="status" role="status" aria-live="polite"></p>
     </section>
@@ -72,6 +76,14 @@
     <p id="profile"></p>
     <video id="video" controls playsinline preload="metadata"></video>
     <p><a id="download" download="reference-cut.mp4">Download MP4</a></p>
+    <details id="style-report">
+      <summary>What matched and what didn’t</summary>
+      <p id="style-summary"></p>
+      <h3>Shot and transition plan</h3>
+      <ol id="shots"></ol>
+      <h3>Not reconstructed</h3>
+      <ul id="unmatched"></ul>
+    </details>
   </section>
   <footer>Uploaded footage is processed on this computer. A TikTok link fetches only the public reference.</footer>
 </main>

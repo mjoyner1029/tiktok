@@ -1,0 +1,680 @@
+"""Local visual inference and transition rendering for Reference Cut.
+
+All cues are measurements from flattened pixels, not recovered editor settings.
+The render pass only sees pixels from the user's footage.
+"""
+
+from __future__ import annotations
+
+import math
+import shutil
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from itertools import pairwise
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+from .personal_edit import FPS, MIN_SHOT_FRAMES, EditError, _input
+
+# Frame-for-frame timing at low cost. Descriptor quantiles use unmasked pixels;
+# camera and transition measurements use downsampled grayscale.
+W, H = 128, 72
+cv2.setNumThreads(1)
+cv2.setRNGSeed(0)
+
+
+@dataclass(frozen=True)
+class Transition:
+    frame: int
+    kind: str
+    before: int = 0
+    after: int = 0
+    strength: float = 0.0
+    direction: str = ""
+
+
+@dataclass(frozen=True)
+class Motion:
+    zoom: float = 0.0
+    x: float = 0.0
+    y: float = 0.0
+
+
+@dataclass(frozen=True)
+class Visual:
+    activity: float
+    detail: float
+    saliency: tuple[float, float] = (0.5, 0.5)
+
+
+def decode(path: Path, start: float, count: int) -> np.ndarray:
+    """Decode at most count frames; no original reference pixels go to the renderer."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise EditError("Install FFmpeg to analyze the reference.")
+    try:
+        call = subprocess.run(
+            [
+                ffmpeg,
+                "-v",
+                "error",
+                "-nostdin",
+                "-filter_threads",
+                "2",
+                "-ss",
+                f"{start:.6f}",
+                *_input(path),
+                "-map",
+                "0:V:0",
+                "-an",
+                "-sn",
+                "-vf",
+                f"fps={FPS}:start_time=0:round=near,scale={W}:{H}",
+                "-frames:v",
+                str(count),
+                "-pix_fmt",
+                "rgb24",
+                "-c:v",
+                "rawvideo",
+                "-threads",
+                "1",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ],
+            capture_output=True,
+            check=True,
+            timeout=120,
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise EditError("Could not analyze the video frames locally.") from exc
+    if not call.stdout or len(call.stdout) % (W * H * 3):
+        raise EditError("A clip had no decodable video in its selected time range.")
+    return np.frombuffer(call.stdout, np.uint8).reshape(-1, H, W, 3)
+
+
+def gray(frames: np.ndarray) -> np.ndarray:
+    return np.stack([cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY) for frame in frames])
+
+
+def _diff(a: np.ndarray, b: np.ndarray) -> float:
+    return float(cv2.absdiff(a, b).mean())
+
+
+def _correlation(a: np.ndarray, b: np.ndarray) -> float:
+    av, bv = a - a.mean(), b - b.mean()
+    return float(np.mean(av * bv) / max(1.0, float(av.std() * bv.std())))
+
+
+def _blend_fit(frames: np.ndarray, start: int, end: int) -> float:
+    """Score a sustained monotonic mixture of two distinct endpoint images."""
+    # Use few pixels/frames; camera/object movement does not normally fit one
+    # global opacity ramp with small per-pixel residuals.
+    samples = frames[np.linspace(start, end, 7).round().astype(int), ::4, ::4]
+    data = samples.astype(np.float32).reshape(7, -1)
+    a, b = data[0], data[-1]
+    delta = b - a
+    if np.mean(abs(delta)) < 17 or _correlation(a, b) > 0.78:
+        return 0.0
+    denom = float(delta @ delta)
+    alpha = (data[1:-1] - a) @ delta / denom
+    fit = a + alpha[:, None] * delta
+    error = float(np.mean(abs(data[1:-1] - fit)) / np.mean(abs(delta)))
+    gradual = (
+        np.all(np.diff(alpha) > 0.075)
+        and 0.05 < alpha[0] < 0.39
+        and 0.61 < alpha[-1] < 0.95
+        and error < 0.21
+    )
+    return max(0.0, 1.0 - 2.8 * error) if gradual else 0.0
+
+
+def _flow(a: np.ndarray, b: np.ndarray) -> tuple[float, float, float, float] | None:
+    points = cv2.goodFeaturesToTrack(a, 60, 0.025, 6)
+    if points is None or len(points) < 9:
+        return None
+    moved, status, _ = cv2.calcOpticalFlowPyrLK(
+        a, b, points, None, winSize=(21, 21), maxLevel=2
+    )
+    if moved is None or status is None:
+        return None
+    keep = status[:, 0] == 1
+    if int(keep.sum()) < 8:
+        return None
+    old, new = points[keep], moved[keep]
+    transform, inliers = cv2.estimateAffinePartial2D(
+        old, new, ransacReprojThreshold=1.7
+    )
+    if transform is None or inliers is None or float(inliers.mean()) < 0.65:
+        return None
+    if np.ptp(old[:, 0, 0]) < W * 0.32 or np.ptp(old[:, 0, 1]) < H * 0.30:
+        return None
+    s = float(np.hypot(transform[0, 0], transform[1, 0]))
+    if not 0.85 <= s <= 1.18:
+        return None
+    center = np.array([W / 2, H / 2])
+    dx, dy = transform[:, :2] @ center + transform[:, 2] - center
+    return s, float(dx / W), float(dy / H), float(inliers.mean())
+
+
+def measure_motion(frames: np.ndarray) -> Motion:
+    if len(frames) < 7:
+        return Motion()
+    images = gray(frames)
+    stride = max(1, (len(images) - 1) // 9)
+    indices = list(range(0, len(images) - stride, stride))[:9]
+    pairs = [m for i in indices if (m := _flow(images[i], images[i + stride]))]
+    if len(pairs) < max(3, math.ceil(len(indices) * 0.65)):
+        return Motion()
+    rates = np.array([[math.log(p[0]), p[1], p[2]] for p in pairs])
+    median = np.median(rates, axis=0)
+    agree = np.mean(np.sign(rates) == np.sign(median), axis=0)
+    estimates = np.where(agree >= 0.75, median * (len(images) - 1) / stride, 0.0)
+    z, x, y = estimates
+    return Motion(
+        float(np.clip(z, -0.23, 0.23)) if abs(z) >= 0.025 else 0.0,
+        float(np.clip(x, -0.18, 0.18)) if abs(x) >= 0.035 else 0.0,
+        float(np.clip(y, -0.18, 0.18)) if abs(y) >= 0.035 else 0.0,
+    )
+
+
+def describe(frames: np.ndarray) -> Visual:
+    images = gray(frames[: min(len(frames), 30)])
+    activity = (
+        float(np.median([_diff(a, b) for a, b in pairwise(images)]))
+        if len(images) > 1
+        else 0.0
+    )
+    edges = np.abs(cv2.Laplacian(images[len(images) // 2], cv2.CV_32F))
+    # An edge centroid is a framing cue, not subject recognition.
+    edges[: H // 8] = 0
+    edges[-H // 8 :] = 0
+    edges[:, : W // 8] = 0
+    edges[:, -W // 8 :] = 0
+    mid = float(edges.sum())
+    if mid > 10:
+        x = float(edges.sum(axis=0) @ np.linspace(0, 1, W) / mid)
+        y = float(edges.sum(axis=1) @ np.linspace(0, 1, H) / mid)
+    else:
+        x, y = 0.5, 0.5
+    return Visual(activity, mid / (W * H), (x, y))
+
+
+def _impulse(frames: np.ndarray, means: np.ndarray, cut: int) -> Transition | None:
+    peak = max(
+        range(max(0, cut - 2), min(len(means), cut + 3)),
+        key=lambda n: abs(
+            means[n]
+            - (means[max(0, cut - 4)] + means[min(len(means) - 1, cut + 3)]) / 2
+        ),
+    )
+    if peak < 2 or peak + 3 >= len(means):
+        return None
+    pre, post = float(means[peak - 2]), float(means[peak + 3])
+    image = frames[peak]
+    level = float(means[peak])
+    white = level > 208 and level - max(pre, post) > 58 and np.mean(image > 200) > 0.72
+    black = level < 32 and min(pre, post) - level > 39 and np.mean(image < 55) > 0.72
+    if not white and not black:
+        return None
+    if abs(level - float(means[peak + 2])) < 25:
+        return None  # not an impulse if the new shot stays this bright/dark
+    strength = float(
+        np.clip(
+            (level - max(pre, post) if white else min(pre, post) - level) / 125,
+            0.4,
+            0.95,
+        )
+    )
+    return Transition(peak, "white_flash" if white else "dip_to_black", 2, 3, strength)
+
+
+def analyze_boundaries(rgb: np.ndarray, raw_cuts: list[int]) -> list[Transition]:
+    """Find native cuts plus high-confidence fades, dissolves and short flashes."""
+    images = gray(rgb)
+    end = len(images)
+    means = images.mean(axis=(1, 2))
+    valid = sorted({c for c in raw_cuts if 2 <= c < end - 2})
+    claimed: set[int] = set()
+    report: list[Transition] = []
+    for cut in valid:
+        flash = _impulse(images, means, cut)
+        if flash and all(abs(flash.frame - t.frame) > 5 for t in report):
+            report.append(flash)
+            claimed.update(x for x in valid if abs(x - flash.frame) <= 4)
+    # Transitions missed by hard-cut detectors: scan at ~10 fps, first narrow to
+    # neighborhoods that exhibit nontrivial change. Endpoints must fit a visual mix.
+    candidates: list[tuple[float, int, int]] = []
+    for center in range(6, end - 6, 3):
+        if any(abs(t.frame - center) <= 6 for t in report):
+            continue
+        for half in (4, 6, 9, 11):
+            a, b = center - half, center + half
+            if a < 0 or b >= end:
+                continue
+            score = _blend_fit(images, a, b)
+            if score >= 0.55:
+                candidates.append((score, center, half))
+    for score, center, half in sorted(candidates, key=lambda x: (-x[0], -x[2], x[1])):
+        if any(abs(t.frame - center) <= t.after + half for t in report):
+            continue
+        report.append(Transition(center, "dissolve", half, half + 1, round(score, 2)))
+        claimed.update(x for x in valid if abs(x - center) <= half)
+    for cut in valid:
+        if cut in claimed:
+            continue
+        # A whip requires coherent fast travel plus a blurred near-cut frame.
+        candidates_flow = [
+            _flow(images[i], images[i + 1]) for i in (cut - 2, cut, cut + 1)
+        ]
+        meaningful = [
+            m for m in candidates_flow if m and max(abs(m[1]), abs(m[2])) > 0.055
+        ]
+        blur = min(
+            float(cv2.Laplacian(images[i], cv2.CV_32F).var()) for i in (cut - 1, cut)
+        )
+        sharp = max(
+            float(cv2.Laplacian(images[i], cv2.CV_32F).var())
+            for i in (cut - 2, cut + 2)
+        )
+        if meaningful and sharp >= 40 and blur / sharp < 0.42:
+            _, x, y, _ = max(meaningful, key=lambda m: max(abs(m[1]), abs(m[2])))
+            direction = (
+                ("right" if x > 0 else "left")
+                if abs(x) >= abs(y)
+                else ("down" if y > 0 else "up")
+            )
+            report.append(Transition(cut, "whip_blur", 3, 3, 0.75, direction))
+        else:
+            jump = _diff(images[cut - 1], images[cut])
+            report.append(Transition(cut, "hard_cut" if jump >= 32 else "unclassified"))
+    # Avoid duplicate micro-shots, and record an explicit fallback for noisy hits.
+    ordered: list[Transition] = []
+    for event in sorted(report, key=lambda t: t.frame):
+        if event.frame < MIN_SHOT_FRAMES or end - event.frame < MIN_SHOT_FRAMES:
+            continue
+        if ordered and event.frame - ordered[-1].frame < MIN_SHOT_FRAMES:
+            if event.before and not ordered[-1].before:
+                ordered[-1] = event
+        else:
+            ordered.append(event)
+    return ordered
+
+
+def _tone_knots(frames: np.ndarray) -> np.ndarray:
+    sample = frames[:: max(1, len(frames) // 9), 3:-3:3, 3:-3:3]
+    return np.percentile(sample.reshape(-1, 3), [8, 25, 50, 75, 92], axis=0) / 255.0
+
+
+def grade_filter(reference: np.ndarray, source: np.ndarray) -> str:
+    """Build restrained monotone RGB curves with distinct shadows and highlights."""
+    target, original = _tone_knots(reference), _tone_knots(source)
+    # Contrast and cast are identifiable approximately. Do not force objects with
+    # inherently different palettes to match pixel-for-pixel.
+    output = np.clip(
+        original + np.clip((target - original) * 0.65, -0.20, 0.20), 0.0, 1.0
+    )
+    channels = []
+    for j, name in enumerate("rgb"):
+        points = [(0.0, float(np.clip(output[0, j] - original[0, j], 0.0, 0.10)))]
+        for x, y in zip(original[:, j], np.maximum.accumulate(output[:, j])):
+            if points[-1][0] + 0.035 < x < 0.965:
+                points.append((float(x), max(points[-1][1], min(0.98, float(y)))))
+        points.append(
+            (
+                1.0,
+                max(
+                    points[-1][1],
+                    float(np.clip(1 + output[-1, j] - original[-1, j], 0.90, 1)),
+                ),
+            )
+        )
+        channels.append(
+            f"{name}='" + " ".join(f"{x:.4f}/{y:.4f}" for x, y in points) + "'"
+        )
+    return "curves=" + ":".join(channels)
+
+
+def motion_filter(motion: Motion, width: int, height: int, frames: int) -> str:
+    if motion == Motion():
+        return ""
+    z0, z1 = 1 + max(0.0, -motion.zoom), 1 + max(0.0, motion.zoom)
+    if motion.x or motion.y:
+        z0, z1 = max(1.10, z0), max(1.10, z1)
+    pct = f"on/{max(1, frames - 1)}"
+    if motion.zoom > 0:
+        z1 = max(z1, z0 + motion.zoom)
+    if motion.zoom < 0:
+        z0 = max(z0, z1 - motion.zoom)
+    # Negate measured image travel to reproduce it by moving the crop.
+    x, y = 0.5 - math.copysign(0.5, motion.x or 1), 0.5 - math.copysign(
+        0.5, motion.y or 1
+    )
+    travel_x, travel_y = min(1, abs(motion.x) * 6), min(1, abs(motion.y) * 6)
+    axis = (
+        lambda delta, origin: f"0.5+({origin:.3f}-{pct}*{2 * origin - 1:.3f}-0.5)*{delta:.3f}"
+    )
+    return (
+        f"zoompan=z='{z0:.4f}+({z1-z0:.4f})*{pct}':"
+        f"x='(iw-iw/zoom)*({axis(travel_x, x)})':y='(ih-ih/zoom)*({axis(travel_y, y)})':"
+        f"d=1:s={width}x{height}:fps={FPS}"
+    )
+
+
+def ranges(events: list[Transition], total: int) -> list[tuple[int, int, Transition]]:
+    windows = []
+    for i, t in enumerate(events):
+        if not t.before:
+            continue
+        low = (events[i - 1].frame + t.frame) // 2 + 1 if i else 0
+        high = (
+            (events[i + 1].frame + t.frame) // 2 + 1 if i + 1 < len(events) else total
+        )
+        start, end = max(low, t.frame - t.before), min(high, t.frame + t.after)
+        if start + 2 < end and start < t.frame < end:
+            windows.append((start, end, t))
+    return windows
+
+
+def _effects(buf: list[np.ndarray], split: int, event: Transition):
+    last_a, first_b = buf[split - 1], buf[split]
+    for i, image in enumerate(buf):
+        p = i / max(1, len(buf) - 1)
+        if event.kind == "dissolve":
+            # Footage near the real shot boundary stays moving. The opposing
+            # image is held briefly; the reference contributes no pixels.
+            yield cv2.addWeighted(
+                image if i < split else last_a,
+                1 - p,
+                first_b if i < split else image,
+                p,
+                0,
+            )
+        else:
+            distance = abs(i - split + 0.35) / max(
+                1, split if i < split else len(buf) - split
+            )
+            alpha = max(0.0, 1 - distance) * event.strength
+            if event.kind == "whip_blur":
+                h, w = image.shape[:2]
+                horizontal = event.direction in {"left", "right"}
+                sign = 1 if event.direction in {"right", "down"} else -1
+                offset = alpha * sign * (1 if i < split else -1)
+                m = np.float32(
+                    [
+                        [1, 0, w * offset * 0.23 if horizontal else 0],
+                        [0, 1, h * offset * 0.23 if not horizontal else 0],
+                    ]
+                )
+                warped = cv2.warpAffine(
+                    image, m, (w, h), borderMode=cv2.BORDER_REFLECT_101
+                )
+                kernel = max(1, round((w if horizontal else h) * alpha * 0.055))
+                yield cv2.blur(warped, (kernel, 1) if horizontal else (1, kernel))
+            else:
+                fill = np.full_like(image, 255 if event.kind == "white_flash" else 0)
+                yield cv2.addWeighted(image, 1 - alpha, fill, alpha, 0)
+
+
+def render_transitions(
+    plate: Path,
+    output: Path,
+    width: int,
+    height: int,
+    total: int,
+    windows: list[tuple[int, int, Transition]],
+) -> None:
+    """Replace transition windows in place without altering frame count or audio."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        raise EditError("Install FFmpeg to render transitions.")
+    head = [ffmpeg, "-v", "error", "-nostdin", "-y"]
+    decode_args = [
+        *head,
+        *_input(plate),
+        "-map",
+        "0:v",
+        "-an",
+        "-c:v",
+        "rawvideo",
+        "-threads",
+        "1",
+        "-pix_fmt",
+        "rgb24",
+        "-f",
+        "rawvideo",
+        "pipe:1",
+    ]
+    encode_args = [
+        *head,
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        f"{width}x{height}",
+        "-framerate",
+        str(FPS),
+        "-i",
+        "pipe:0",
+        "-an",
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-threads",
+        "2",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "18",
+        "-video_track_timescale",
+        "30000",
+        str(output),
+    ]
+    framesize = width * height * 3
+    reader = writer = None
+    try:
+        with tempfile.TemporaryFile() as errors:
+            reader = subprocess.Popen(
+                decode_args, stdout=subprocess.PIPE, stderr=errors
+            )
+            writer = subprocess.Popen(encode_args, stdin=subprocess.PIPE, stderr=errors)
+            assert reader.stdout is not None and writer.stdin is not None
+            events = iter(windows)
+            event = next(events, None)
+            buf: list[np.ndarray] = []
+            for i in range(total):
+                data = reader.stdout.read(framesize)
+                if len(data) != framesize:
+                    raise EditError(
+                        "A transition was missing source frames; no partial edit was saved."
+                    )
+                if event is not None and event[0] <= i < event[1]:
+                    buf.append(np.frombuffer(data, np.uint8).reshape(height, width, 3))
+                    if i + 1 == event[1]:
+                        for image in _effects(buf, event[2].frame - event[0], event[2]):
+                            writer.stdin.write(image.tobytes())
+                        buf.clear()
+                        event = next(events, None)
+                else:
+                    writer.stdin.write(data)
+            reader.stdout.close()
+            writer.stdin.close()
+            if writer.wait(timeout=60) or reader.wait(timeout=60):
+                raise EditError("Could not encode the matched transitions.")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise EditError("Could not render the matched transitions.") from exc
+    finally:
+        for process in (reader, writer):
+            if process is not None:
+                if process.poll() is None:
+                    process.kill()
+                process.wait()
+
+
+@dataclass(frozen=True)
+class Viewfinder:
+    left: float
+    right: float
+    y: float
+    height: float
+    left_marks: bool
+    right_marks: bool
+
+
+def viewfinder_geometry(frames: np.ndarray) -> Viewfinder | None:
+    """Look for a pair of persistent, compact side labels on changing footage.
+
+    Measure geometry only. No OCR, branding, or reference image is retained.
+    """
+    if len(frames) < 8:
+        return None
+    n, h, w = frames.shape
+    if n > 72:
+        frames = frames[np.linspace(0, n - 1, 72).round().astype(int)]
+    a = frames.astype(np.float32)
+    if float(np.median(a.std(axis=0))) < 14:
+        return None  # a static scene cannot establish which marks are overlays
+    detail = np.stack([im - cv2.GaussianBlur(im, (0, 0), 1.2) for im in a])
+    mask = (
+        (np.quantile(detail, 0.25, axis=0) > 10)
+        & (np.median(a, axis=0) > 156)
+        & (a.std(axis=0) < 48)
+    )
+    _, _, boxes, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8))
+    labels, marks = [], []
+    for x, y, width, height, area in boxes[1:]:
+        cx, cy = (x + width / 2) / w, (y + height / 2) / h
+        if not 0.24 < cy < 0.76:
+            continue
+        if 3 <= width <= w * 0.085 and 0.018 <= height / h <= 0.085 and area >= 18:
+            labels.append((x, y, width, height, cx, cy))
+        if 2 <= width <= 10 and 2 <= height <= 10 and 3 <= area <= 28:
+            marks.append((cx, cy))
+
+    def cluster(components, side):
+        found = []
+        for _, _, _, _, _, row in components:
+            group = [b for b in components if abs(b[5] - row) < 0.021]
+            if len(group) < 2:
+                continue
+            left = min(b[0] for b in group)
+            right = max(b[0] + b[2] for b in group)
+            if not 0.033 <= (right - left) / w <= 0.16:
+                continue
+            if any(abs(s[1] - row) < 0.02 for s in found):
+                continue
+            height = float(np.median([b[3] for b in group])) / h
+            found.append(((left if side == "left" else right) / w, row, height))
+        return found
+
+    left = cluster([b for b in labels if 0.072 < b[4] < 0.31], "left")
+    right = cluster([b for b in labels if 0.69 < b[4] < 0.928], "right")
+    pairs = [
+        (l, r)
+        for l in left
+        for r in right
+        if abs(l[1] - r[1]) < 0.028 and 0.63 < l[2] / r[2] < 1.6
+    ]
+    if not pairs:
+        return None
+    l, r = min(pairs, key=lambda pair: abs(pair[0][1] - pair[1][1]))
+    cy, height = (l[1] + r[1]) / 2, (l[2] + r[2]) / 2
+    return Viewfinder(
+        float(l[0]),
+        float(r[0]),
+        float(cy),
+        float(height),
+        sum(cx < l[0] and abs(y - cy) < 0.024 for cx, y in marks) >= 2,
+        sum(cx > r[0] and abs(y - cy) < 0.024 for cx, y in marks) >= 2,
+    )
+
+
+def detect_viewfinder(path: Path) -> Viewfinder | None:
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return None
+    try:
+        call = subprocess.run(
+            [
+                ffmpeg,
+                "-v",
+                "error",
+                "-nostdin",
+                "-filter_threads",
+                "2",
+                *_input(path),
+                "-map",
+                "0:V:0",
+                "-an",
+                "-sn",
+                "-vf",
+                "fps=2,scale=384:216,format=gray",
+                "-c:v",
+                "rawvideo",
+                "-threads",
+                "1",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ],
+            capture_output=True,
+            check=True,
+            timeout=90,
+        )
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if not call.stdout or len(call.stdout) % (384 * 216):
+        return None
+    return viewfinder_geometry(
+        np.frombuffer(call.stdout, np.uint8).reshape(-1, 216, 384)
+    )
+
+
+def render_viewfinder(
+    layout: Viewfinder, label: str, width: int, height: int, path: Path
+):
+    # Rebuild a generic HUD from geometry, not from font or pixel extraction.
+    overlay = np.zeros((height, width, 4), np.uint8)
+    size = max(0.24, height * layout.height / 23)
+    weight = max(1, round(height * layout.height / 10))
+    y = round(layout.y * height + height * layout.height / 2)
+    font = cv2.FONT_HERSHEY_DUPLEX
+    light = (250, 250, 250, 245)
+    border = (0, 0, 0, 165)
+    for value, x, right in [("REC", layout.left, False), (label, layout.right, True)]:
+        pix, _ = cv2.getTextSize(value, font, size, weight)
+        anchor = (round(width * x) - (pix[0] if right else 0), y)
+        cv2.putText(overlay, value, anchor, font, size, border, weight + 2, cv2.LINE_AA)
+        cv2.putText(overlay, value, anchor, font, size, light, weight, cv2.LINE_AA)
+    cy = round(layout.y * height)
+    line = max(1, round(height * layout.height / 5))
+    for x, enabled, sign in [
+        (layout.left, layout.left_marks, -1),
+        (layout.right, layout.right_marks, 1),
+    ]:
+        if enabled:
+            for step in (0.046, 0.061):
+                px = round(width * (x + sign * step))
+                cv2.line(
+                    overlay,
+                    (px - line, cy),
+                    (px + line, cy),
+                    light,
+                    weight,
+                    cv2.LINE_AA,
+                )
+                cv2.line(
+                    overlay,
+                    (px, cy - line),
+                    (px, cy + line),
+                    light,
+                    weight,
+                    cv2.LINE_AA,
+                )
+    if not cv2.imwrite(str(path), overlay):
+        raise EditError("Could not save the synthesized viewfinder overlay.")

@@ -4,12 +4,15 @@
 
 Paste a TikTok share link or drop in a reference video, then add your own clips.
 Reference Cut runs on your Mac and exports an MP4 using the reference's cut
-timing, frame shape, and basic color style. Your footage is not sent to a
+timing, detected transition effects, shot motion, framing, and estimated color curves. Your footage is not sent to a
 cloud service.
 
 ```sh
 brew install ffmpeg yt-dlp
-python3 -m tiktok_engine.personal
+python3 -m venv .personal-venv
+source .personal-venv/bin/activate
+python -m pip install -r requirements-personal.txt
+python -m tiktok_engine.personal
 ```
 
 Open **http://127.0.0.1:8765**. See the [personal editor guide](docs/PERSONAL_EDITOR.md)

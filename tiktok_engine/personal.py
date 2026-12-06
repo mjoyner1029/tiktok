@@ -43,15 +43,26 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         options = json.loads(stream.read(size))
     except (ValueError, UnicodeError, RecursionError) as exc:
         raise EditError("Invalid upload metadata.") from exc
-    if not isinstance(options, dict) or set(options) != {
+    required = {
         "lengths",
         "reference_url",
         "soundtrack",
         "sensitivity",
         "framing",
         "color_match",
-    }:
+    }
+    allowed = required | {"design_match", "viewfinder_label"}
+    if not isinstance(options, dict) or not required <= options.keys() <= allowed:
         raise EditError("Invalid editor options.")
+    label = options.get("viewfinder_label", "CLIP")
+    if (
+        type(options.get("design_match", True)) is not bool
+        or not isinstance(label, str)
+        or not re.fullmatch(r"[A-Za-z0-9 _-]{1,12}", label)
+    ):
+        raise EditError(
+            "The viewfinder label must be 1 to 12 letters or numbers (spaces, - and _ allowed)."
+        )
     url = options["reference_url"]
     if url is not None and not isinstance(url, str):
         raise EditError("Invalid reference link.")
@@ -276,6 +287,12 @@ def main() -> None:
         parser.error("Choose a valid local port.")
     if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
         parser.error("Install FFmpeg (including ffprobe) before starting the editor.")
+    try:
+        from . import personal_style  # noqa: F401
+    except ImportError:
+        parser.error(
+            "Install local style analysis: python3 -m pip install -r requirements-personal.txt"
+        )
     try:
         args.output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         server = EditorServer(args.port, args.output_dir)
