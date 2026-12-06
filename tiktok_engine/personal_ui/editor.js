@@ -1,0 +1,108 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const references = [];
+const footage = [];
+function addFiles(target, added, limit) {
+  for (const file of added) {
+    if (target.length >= limit) break;
+    if (file.size && !target.some(f => f.name === file.name && f.size === file.size &&
+        f.lastModified === file.lastModified)) target.push(file);
+  }
+}
+function connectDrop(id, input, add) {
+  const zone = $(id);
+  $(input).addEventListener("change", event => {
+    add([...event.target.files]);
+    event.target.value = "";
+  });
+  zone.addEventListener("dragover", event => {
+    event.preventDefault();
+    zone.classList.add("active");
+  });
+  zone.addEventListener("dragleave", () => zone.classList.remove("active"));
+  zone.addEventListener("drop", event => {
+    event.preventDefault();
+    zone.classList.remove("active");
+    add([...event.dataTransfer.files]);
+  });
+}
+document.addEventListener("dragover", event => event.preventDefault());
+document.addEventListener("drop", event => event.preventDefault());
+
+connectDrop("reference-drop", "reference", files => {
+  addFiles(references, files, 24);
+  $("reference-select").replaceChildren(...references.map((file, i) => new Option(file.name, i)));
+  $("reference-choice").hidden = references.length === 0;
+  if (references.length) $("link").value = "";
+});
+function showFootage() {
+  $("footage-list").replaceChildren(...footage.map((file, i) => {
+    const item = document.createElement("li");
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", "Remove " + file.name);
+    remove.onclick = () => { footage.splice(i, 1); showFootage(); };
+    item.append(document.createTextNode(file.name + " "), remove);
+    return item;
+  }));
+}
+connectDrop("footage-drop", "footage", files => {
+  addFiles(footage, files, 24);
+  showFootage();
+});
+
+$("editor").addEventListener("submit", async event => {
+  event.preventDefault();
+  if ($("render").disabled) return;
+  const url = $("link").value.trim();
+  const reference = references[Number($("reference-select").value)];
+  if ((!url && !reference) || !footage.length) {
+    $("status").textContent = "Add a reference and at least one footage clip.";
+    return;
+  }
+  const files = url ? [...footage] : [reference, ...footage];
+  const lengths = files.map(file => file.size);
+  if (lengths.reduce((n, size) => n + size, 0) > 4 * 1024 ** 3) {
+    $("status").textContent = "The combined upload must be no larger than 4 GB.";
+    return;
+  }
+  const manifest = new TextEncoder().encode(JSON.stringify({
+    lengths,
+    reference_url: url || null,
+    soundtrack: $("soundtrack").value,
+    framing: $("framing").value,
+    sensitivity: Number($("sensitivity").value),
+    color_match: $("color-match").checked
+  }));
+  const header = new DataView(new ArrayBuffer(4));
+  header.setUint32(0, manifest.byteLength);
+  $("render").disabled = true;
+  $("result").hidden = true;
+  $("status").textContent = "Preparing files and rendering locally. Keep this tab open.";
+  try {
+    const response = await fetch("/edit", {
+      method: "POST",
+      headers: {
+        "X-Editor-Token": document.querySelector('meta[name="editor-token"]').content,
+        "Content-Type": "application/octet-stream"
+      },
+      body: new Blob([header.buffer, manifest, ...files])
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "The edit could not be created.");
+    const {duration, cuts, width, height, footage_used} = data.profile;
+    $("profile").textContent =
+      `${duration.toFixed(1)}s · ${cuts} detected reference cuts · ${width} × ${height} · ${footage_used} footage clips used`;
+    $("video").src = data.video;
+    $("download").href = data.video;
+    $("result").hidden = false;
+    $("status").textContent = "Your edit is ready.";
+  } catch (error) {
+    $("status").textContent = error instanceof TypeError
+      ? "Could not reach the local editor. Check whether it is still running."
+      : error.message;
+  } finally {
+    $("render").disabled = false;
+  }
+});

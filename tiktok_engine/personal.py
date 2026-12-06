@@ -1,0 +1,297 @@
+"""Run a single-user reference editor on the loopback interface."""
+
+from __future__ import annotations
+
+import argparse
+import hmac
+import json
+import logging
+import re
+import secrets
+import shutil
+import struct
+import tempfile
+import threading
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from .personal_edit import MAX_CLIPS, EditError, create_edit
+from .personal_links import download_reference, tiktok_video_url
+
+HOST = "127.0.0.1"
+MAX_UPLOAD = 4 * 1024**3
+MAX_MANIFEST = 8192
+BUFFER = 1024**2
+ASSETS = Path(__file__).with_name("personal_ui")
+VIDEO_ROUTE = re.compile(r"/video/([0-9a-f]{32})\.mp4")
+RANGE = re.compile(r"bytes=([0-9]{0,18})-([0-9]{0,18})")
+LOG = logging.getLogger(__name__)
+
+
+def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]:
+    """Read a bounded JSON manifest followed by fixed-length file byte streams."""
+    if not 4 <= body_size <= MAX_UPLOAD + MAX_MANIFEST + 4:
+        raise EditError("The combined upload must be no larger than 4 GB.")
+    header = stream.read(4)
+    if len(header) != 4:
+        raise EditError("The upload was interrupted.")
+    (size,) = struct.unpack("!I", header)
+    if not 1 <= size <= min(MAX_MANIFEST, body_size - 4):
+        raise EditError("Invalid upload header.")
+    try:
+        options = json.loads(stream.read(size))
+    except (ValueError, UnicodeError, RecursionError) as exc:
+        raise EditError("Invalid upload metadata.") from exc
+    if not isinstance(options, dict) or set(options) != {
+        "lengths",
+        "reference_url",
+        "soundtrack",
+        "sensitivity",
+        "framing",
+        "color_match",
+    }:
+        raise EditError("Invalid editor options.")
+    url = options["reference_url"]
+    if url is not None and not isinstance(url, str):
+        raise EditError("Invalid reference link.")
+    if url:
+        options["reference_url"] = tiktok_video_url(url)
+    else:
+        options["reference_url"] = None
+    lengths = options.pop("lengths")
+    offset = 0 if url else 1
+    if (
+        not isinstance(lengths, list)
+        or not 1 + offset <= len(lengths) <= MAX_CLIPS + offset
+    ):
+        raise EditError(f"Choose a reference and 1 to {MAX_CLIPS} footage clips.")
+    if any(type(n) is not int or n < 1 for n in lengths):
+        raise EditError("An uploaded file is empty or invalid.")
+    if sum(lengths) != body_size - size - 4 or sum(lengths) > MAX_UPLOAD:
+        raise EditError("The upload size does not match its files.")
+    sensitivity = options["sensitivity"]
+    if (
+        options["soundtrack"] not in ("original", "silent", "reference")
+        or options["framing"] not in ("fill", "fit")
+        or type(options["color_match"]) is not bool
+        or type(sensitivity) not in (float, int)
+        or not 0.12 <= sensitivity <= 0.65
+    ):
+        raise EditError("Invalid editing settings.")
+    files = []
+    for i, n in enumerate(lengths):
+        path = directory / f"input-{i:02d}.media"
+        with path.open("xb") as dest:
+            while n:
+                data = stream.read(min(n, BUFFER))
+                if not data:
+                    raise EditError("The upload was interrupted.")
+                dest.write(data)
+                n -= len(data)
+        files.append(path)
+    return options, files
+
+
+class EditorServer(ThreadingHTTPServer):
+    def __init__(self, port: int, output: Path):
+        super().__init__((HOST, port), EditorHandler)
+        self.origin = f"http://{HOST}:{self.server_port}"
+        self.token = secrets.token_hex(32)
+        self.output = output.resolve()
+        self.jobs = threading.Lock()
+
+
+class EditorHandler(BaseHTTPRequestHandler):
+    server: EditorServer
+
+    def setup(self):
+        self.request.settimeout(60)
+        super().setup()
+
+    def log_message(self, format, *args):
+        pass  # Don't log local file IDs, headers, or reference links.
+
+    def _headers(self, status: int, mime: str, size: int, **extra: str):
+        self.send_response(status)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(size))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'self'; style-src 'self'; "
+            "connect-src 'self'; media-src 'self'; base-uri 'none'; frame-ancestors 'none'; "
+            "form-action 'none'",
+        )
+        for key, value in extra.items():
+            self.send_header(key.replace("_", "-"), value)
+        self.end_headers()
+
+    def _send(self, data: bytes, mime: str, status: int = 200, **extra: str):
+        self._headers(status, mime, len(data), **extra)
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def _json(self, status: int, **data):
+        self._send(json.dumps(data).encode(), "application/json; charset=utf-8", status)
+
+    def _local(self) -> bool:
+        origin = self.headers.get("Origin")
+        fetch_site = self.headers.get("Sec-Fetch-Site")
+        return (
+            self.headers.get("Host") == self.server.origin.removeprefix("http://")
+            and origin in (None, self.server.origin)
+            and fetch_site in (None, "none", "same-origin")
+        )
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        if not self._local():
+            self._json(403, error="Open the editor using its local address.")
+            return
+        if self.path == "/":
+            data = (
+                (ASSETS / "index.html")
+                .read_text()
+                .replace("__EDITOR_TOKEN__", self.server.token)
+            )
+            self._send(data.encode(), "text/html; charset=utf-8")
+        elif self.path == "/editor.js":
+            self._send(
+                (ASSETS / "editor.js").read_bytes(), "text/javascript; charset=utf-8"
+            )
+        elif self.path == "/editor.css":
+            self._send((ASSETS / "editor.css").read_bytes(), "text/css; charset=utf-8")
+        elif match := VIDEO_ROUTE.fullmatch(self.path):
+            self._serve_video(match[1])
+        else:
+            self._json(404, error="Not found.")
+
+    def _serve_video(self, code: str):
+        path = self.server.output / f"{code}.mp4"
+        if path.is_symlink() or not path.is_file():
+            self._json(404, error="Video not found.")
+            return
+        with path.open("rb") as infile:
+            size = path.stat().st_size
+            start, end = 0, size - 1
+            headers = {"Accept_Ranges": "bytes"}
+            status = HTTPStatus.OK
+            if (requested := self.headers.get("Range")) is not None:
+                match = RANGE.fullmatch(requested)
+                if match and (match[1] or match[2]):
+                    if match[1]:
+                        start, end = int(match[1]), (
+                            min(end, int(match[2])) if match[2] else end
+                        )
+                    else:
+                        start = max(0, size - int(match[2]))
+                if (
+                    not match
+                    or not (match[1] or match[2])
+                    or not 0 <= start <= end < size
+                ):
+                    self._send(b"", "video/mp4", 416, Content_Range=f"bytes */{size}")
+                    return
+                status = HTTPStatus.PARTIAL_CONTENT
+                headers["Content_Range"] = f"bytes {start}-{end}/{size}"
+            remaining = end - start + 1
+            self._headers(status, "video/mp4", remaining, **headers)
+            if self.command == "HEAD":
+                return
+            infile.seek(start)
+            try:
+                while remaining:
+                    data = infile.read(min(BUFFER, remaining))
+                    if not data:
+                        break
+                    self.wfile.write(data)
+                    remaining -= len(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass  # A browser seek may cancel the previous video request.
+
+    def do_POST(self):
+        if not self._local() or not hmac.compare_digest(
+            self.headers.get("X-Editor-Token", "").encode(), self.server.token.encode()
+        ):
+            self._json(403, error="Reload the local editor before starting a job.")
+            return
+        if self.path != "/edit":
+            self._json(404, error="Not found.")
+            return
+        raw_length = self.headers.get("Content-Length", "")
+        if self.headers.get("Transfer-Encoding") or not re.fullmatch(
+            "[0-9]{1,12}", raw_length
+        ):
+            self._json(411, error="A file upload with a known size is required.")
+            return
+        if self.headers.get("Content-Type") != "application/octet-stream":
+            self._json(415, error="Unsupported upload type.")
+            return
+        if not self.server.jobs.acquire(blocking=False):
+            self._json(
+                409, error="One edit is already processing. Wait for it to finish."
+            )
+            return
+        try:
+            with tempfile.TemporaryDirectory(prefix="personal-edit-") as tmp:
+                directory = Path(tmp)
+                options, files = read_job(self.rfile, int(raw_length), directory)
+                url = options.pop("reference_url")
+                reference = download_reference(url, directory) if url else files.pop(0)
+                code = secrets.token_hex(16)
+                profile = create_edit(
+                    reference, files, self.server.output / f"{code}.mp4", **options
+                )
+        except EditError as exc:
+            status, response = 422, {"error": str(exc)}
+        except (OSError, ValueError):
+            LOG.exception("Local editor job failed")
+            status, response = 500, {
+                "error": "Could not finish the local edit. Check the terminal and disk space."
+            }
+        else:
+            status, response = 200, {"profile": profile, "video": f"/video/{code}.mp4"}
+        finally:
+            self.server.jobs.release()
+        try:
+            self._json(status, **response)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--output-dir", type=Path, default=Path.home() / "Personal Video Edits"
+    )
+    args = parser.parse_args()
+    if not 0 <= args.port <= 65535:
+        parser.error("Choose a valid local port.")
+    if not (shutil.which("ffmpeg") and shutil.which("ffprobe")):
+        parser.error("Install FFmpeg (including ffprobe) before starting the editor.")
+    try:
+        args.output_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        server = EditorServer(args.port, args.output_dir)
+    except OSError as exc:
+        parser.exit(1, f"Could not start the local editor: {exc}\n")
+    with server:
+        print(
+            f"Open {server.origin} in your browser. Press Ctrl+C to stop.\n"
+            f"Finished MP4s: {server.output}",
+            flush=True,
+        )
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()

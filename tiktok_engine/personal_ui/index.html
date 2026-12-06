@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="editor-token" content="__EDITOR_TOKEN__">
+  <title>Reference Cut</title>
+  <link rel="stylesheet" href="/editor.css">
+  <script defer src="/editor.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">PRIVATE VIDEO EDITOR</p>
+    <h1>Reference Cut</h1>
+    <p>Give it a reference. Make the edit with your footage.</p>
+  </header>
+  <form id="editor">
+    <section>
+      <h2>1. Pick the reference</h2>
+      <label for="link">TikTok video or share link</label>
+      <input id="link" type="url" placeholder="https://www.tiktok.com/t/…" autocomplete="off">
+      <p class="hint">Or drop reference video files below. Pick one per edit.</p>
+      <label class="drop" id="reference-drop">
+        Drop reference videos here or click to browse
+        <input type="file" accept="video/*,.mkv,.mov,.mp4,.webm,.avi,.mxf" id="reference" multiple>
+      </label>
+      <label id="reference-choice" hidden>Reference to match
+        <select id="reference-select"></select>
+      </label>
+    </section>
+    <section>
+      <h2>2. Add your footage</h2>
+      <label class="drop" id="footage-drop">
+        Drop your clips here or click to browse
+        <input type="file" accept="video/*,.mkv,.mov,.mp4,.webm,.avi,.mxf" id="footage" multiple>
+      </label>
+      <p class="hint">Add more footage than the reference’s length so there’s room to choose shots.</p>
+      <ul id="footage-list" aria-label="Footage in this edit"></ul>
+    </section>
+    <section>
+      <h2>3. Make the cut</h2>
+      <div class="options">
+        <label>Audio
+          <select id="soundtrack">
+            <option value="original">Keep my footage audio</option>
+            <option value="silent">Mute</option>
+            <option value="reference">Use reference audio (if you have rights)</option>
+          </select>
+        </label>
+        <label>Framing
+          <select id="framing">
+            <option value="fill">Fill reference frame</option>
+            <option value="fit">Fit entire footage frame</option>
+          </select>
+        </label>
+        <label>Cut detection
+          <select id="sensitivity">
+            <option value="0.30">Standard</option>
+            <option value="0.18">More cuts</option>
+            <option value="0.46">Fewer cuts</option>
+          </select>
+        </label>
+      </div>
+      <label class="check"><input type="checkbox" id="color-match" checked> Match brightness and saturation</label>
+      <button type="submit" id="render">Create edit</button>
+      <p id="status" role="status" aria-live="polite"></p>
+    </section>
+  </form>
+  <section id="result" hidden>
+    <h2>Your edit</h2>
+    <p id="profile"></p>
+    <video id="video" controls playsinline preload="metadata"></video>
+    <p><a id="download" download="reference-cut.mp4">Download MP4</a></p>
+  </section>
+  <footer>Uploaded footage is processed on this computer. A TikTok link fetches only the public reference.</footer>
+</main>
+</body>
+</html>

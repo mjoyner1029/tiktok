@@ -1,0 +1,21 @@
+name: Personal editor
+on:
+  pull_request:
+    paths:
+      - "tiktok_engine/personal*"
+      - "tiktok_engine/personal_ui/**"
+      - "tests_personal/**"
+      - ".github/workflows/personal-editor.yml"
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: python -m unittest discover -s tests_personal -v
+      - run: node --check tiktok_engine/personal_ui/editor.js
