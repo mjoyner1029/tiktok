@@ -187,6 +187,8 @@ $("editor").addEventListener("submit", async event => {
     $("profile").textContent =
       `${duration.toFixed(1)}s edit / ${reference_duration.toFixed(1)}s across ${reference_count} reference${reference_count === 1 ? "" : "s"} · ${cuts} timeline cuts · ${width} × ${height} · ${footage_used} footage clips used`;
     showStyle(data.profile.style);
+    const letterboxed = data.profile.references.filter(ref => ref.analyzed_active_picture).length;
+    if (letterboxed) $("style-summary").textContent += ` Ignored black borders in ${letterboxed} reference(s).`;
     $("video").src = data.video;
     $("download").href = data.video;
     $("result").hidden = false;

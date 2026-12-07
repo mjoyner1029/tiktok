@@ -19,7 +19,7 @@ import numpy as np
 
 from . import personal_color as color
 from . import personal_filmcraft as filmcraft
-from .personal_edit import FPS, MIN_SHOT_FRAMES, EditError, _input
+from .personal_edit import FPS, MIN_SHOT_FRAMES, EditError, _active_crop_filter, _input
 
 # Frame-for-frame timing at low cost. Descriptor quantiles use unmasked pixels;
 # camera and transition measurements use downsampled grayscale.
@@ -650,7 +650,7 @@ def viewfinder_geometry(
     )
 
 
-def detect_viewfinder(path: Path, aspect: float = 16 / 9) -> Viewfinder | None:
+def detect_viewfinder(path: Path, aspect: float = 16 / 9, *, active_area=None) -> Viewfinder | None:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         return None
@@ -669,7 +669,7 @@ def detect_viewfinder(path: Path, aspect: float = 16 / 9) -> Viewfinder | None:
                 "-an",
                 "-sn",
                 "-vf",
-                color.pipeline("fps=2,scale=384:216", color.normalize(path), "format=gray"),
+                color.pipeline("fps=2", _active_crop_filter(active_area), "scale=384:216", color.normalize(path), "format=gray"),
                 "-c:v",
                 "rawvideo",
                 "-threads",

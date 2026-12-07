@@ -43,6 +43,8 @@ port is busy.
    `~/Personal Video Edits`. The editor alternates short runs of editing cues
    from the references, preserving their recognizable shot framing, transitions,
    and grading where possible. It uses clean cuts when switching references.
+   Stable black bars on a reference are ignored for analysis; this does not add
+   bars to your footage or change its export orientation.
    The style report lists the reference that guided each output shot.
 
 Click **Replace references (keep my clips)** to reset the links, reference files,
@@ -203,3 +205,28 @@ angle or reliably reverse-engineer the reference director's intent. Give the
 editor wide, medium, and close coverage if the look depends on all three.
 
 For a practical city-recap and fit-check shooting plan, see the [ghostrideneeko field guide](GHOSTRIDE_FIELD_GUIDE.md).
+
+## Reference regression set
+
+These [six user-selected posts](https://www.tiktok.com/@ghostrideghostride)
+are a manual acceptance set. Test each on the same source footage and runtime:
+changing the reference should change the pace and color, not the output shape
+or target duration. Cut counts below are detector estimates, not ground truth.
+
+- [Coastal recap](https://www.tiktok.com/t/ZPNnQ1Bkw/): longer landscape holds
+  and flash cuts. Check the optional first-reference soundtrack against accents.
+- [Street and car recap](https://www.tiktok.com/t/ZPNnQ63vg/): quick inserts and
+  a flash cut; don't substitute dissolves where the evidence shows hard cuts.
+- [Camera, architecture and city](https://www.tiktok.com/t/ZPNnQuGJF/): mixed
+  holds and quick inserts with relatively few detected flashes.
+- [NYC](https://www.tiktok.com/t/ZPNnQhF7V/): fast cuts with brief exposure
+  pulses. Shortening should keep recognizable pulses without adding extra cuts.
+- [Street and café recap](https://www.tiktok.com/t/ZPNnQQoQB/): a dense, nearly
+  20-second sequence with distinct warm and cool scenes.
+- [Letterboxed Tokyo](https://www.tiktok.com/t/ZPNnQCYqp/): landscape picture
+  embedded in portrait. Ignoring black bars increased detected cuts from 1
+  to 23 in the test; a portrait source should still export portrait.
+
+Saved renders and previously edited clips can verify the mechanics, but have
+baked-in cuts and graphics. Use original camera clips for a side-by-side check
+of shot choice, sequence, and style fidelity.

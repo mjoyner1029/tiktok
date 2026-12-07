@@ -178,7 +178,17 @@ def _reference_shots(duration: float, cut_times: list[float]) -> list[int]:
     return [stop - start for start, stop in zip(cuts, cuts[1:] + [end])]
 
 
-def _detect_cuts(path: Path, sensitivity: float) -> list[float]:
+def _active_crop_filter(area) -> str:
+    if area is None:
+        return ""
+    left, top, right, bottom = area
+    return (
+        f"crop=w=trunc(iw*{right-left:.6f}/2)*2:h=trunc(ih*{bottom-top:.6f}/2)*2:"
+        f"x=trunc(iw*{left:.6f}/2)*2:y=trunc(ih*{top:.6f}/2)*2"
+    )
+
+
+def _detect_cuts(path: Path, sensitivity: float, *, active_area=None) -> list[float]:
     # Use only real video, normalized timestamps and fixed-size frames for analysis.
     output = _ff(
         *_input(path),
@@ -188,7 +198,7 @@ def _detect_cuts(path: Path, sensitivity: float) -> list[float]:
         "-sn",
         "-vf",
         color.pipeline(
-            "scale=192:-2", color.normalize(path),
+            _active_crop_filter(active_area), "scale=192:-2", color.normalize(path),
             f"setpts=PTS-STARTPTS,select='gt(scene,{sensitivity:.3f})',metadata=print:file=-",
         ),
         "-f",
@@ -604,14 +614,22 @@ def create_edit(
         ref_starts.append(ref_starts[-1] + round(media.duration * FPS))
     reference_ranges = [beat.span for beat in analysis.beats]
     reference_lengths = [beat.length for beat in analysis.beats]
-    ref_aspects = [media.width / media.height for media in refs]
+    ref_aspects = [
+        media.width * (area[2] - area[0]) / (media.height * (area[3] - area[1]))
+        if area else media.width / media.height
+        for media, area in zip(refs, analysis.active_areas)
+    ]
     viewfinder = None
     typography_reference = None
     if design_match:
         if font_path:
             style.viewfinder_font(font_path)
         for i, media in enumerate(refs):
-            viewfinder = style.detect_viewfinder(media.path, ref_aspects[i])
+            area = analysis.active_areas[i]
+            viewfinder = (
+                style.detect_viewfinder(media.path, ref_aspects[i], active_area=area)
+                if area else style.detect_viewfinder(media.path, ref_aspects[i])
+            )
             if viewfinder is not None:
                 typography_reference = i + 1
                 break
@@ -1066,6 +1084,7 @@ def create_edit(
                 "number": i + 1,
                 "duration": round(media.duration, 3),
                 "detected_cuts": analysis.reference_cuts[i],
+                "analyzed_active_picture": analysis.active_areas[i] is not None,
                 "used_shots": used_references.count(i),
             }
             for i, media in enumerate(refs)

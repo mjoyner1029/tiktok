@@ -6,6 +6,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from itertools import accumulate, pairwise
 
+import cv2
 import numpy as np
 
 from . import personal_style as style
@@ -29,6 +30,7 @@ class ReferenceStyle:
     beats: list[Beat]
     flashes: dict[int, float]
     reference_cuts: list[int]
+    active_areas: list[tuple[float, float, float, float] | None]
 
 
 def _blend(tracks: list[list[Beat]]) -> list[Beat]:
@@ -54,6 +56,46 @@ def _blend(tracks: list[list[Beat]]) -> list[Beat]:
     return result
 
 
+def _active_picture(pixels: np.ndarray):
+    """Identify persistent, roughly centered black bars on an exported reference."""
+    probe = pixels[np.linspace(0, len(pixels) - 1, min(42, len(pixels)), dtype=int)]
+    lit = np.max(probe, axis=3) > 28
+
+    def span(data):
+        size = data.shape[1]
+        occupancy = np.quantile(data.mean(axis=2), 0.8, axis=0)
+        present = np.flatnonzero(occupancy > 0.30)
+        if not len(present):
+            return 0, size
+        first, last = int(present[0]), int(present[-1]) + 1
+        # Require persistent bars on both sides, not just a dark subject,
+        # and an interior large enough to contain useful video.
+        a, b = first, size - last
+        if (
+            min(a, b) < 0.065 * size
+            or abs(a - b) > 0.14 * size
+            or last - first < 0.19 * size
+            or float(data[:, :first].mean()) > 0.10
+            or float(data[:, last:].mean()) > 0.10
+        ):
+            return 0, size
+        return first, last
+
+    top, bottom = span(lit)
+    left, right = span(lit[:, top:bottom].transpose(0, 2, 1))
+    if (left, top, right, bottom) == (0, 0, style.W, style.H):
+        return None
+    return (left / style.W, top / style.H, right / style.W, bottom / style.H)
+
+
+def _crop_pixels(pixels, area):
+    if area is None:
+        return pixels
+    l, t, r, b = area
+    cropped = pixels[:, round(t * style.H):round(b * style.H), round(l * style.W):round(r * style.W)]
+    return np.stack([cv2.resize(frame, (style.W, style.H)) for frame in cropped])
+
+
 def analyze(
     refs: list[Media], sensitivity: float, detect_cuts,
 ) -> ReferenceStyle:
@@ -64,6 +106,7 @@ def analyze(
     pixels_by_ref = []
     flashes = {}
     cuts = []
+    active = []
     offset = 0
     for idx, (ref, frames) in enumerate(zip(refs, durations)):
         try:
@@ -75,7 +118,13 @@ def analyze(
             # Some valid CFR conversions end one frame shy of the rounded duration.
             if len(pixels) < frames:
                 pixels = np.concatenate((pixels, pixels[-1:]))
-            baseline = _reference_shots(ref.duration, detect_cuts(ref.path, sensitivity))
+            area = _active_picture(pixels)
+            raw_cuts = (
+                detect_cuts(ref.path, sensitivity, active_area=area)
+                if area else detect_cuts(ref.path, sensitivity)
+            )
+            baseline = _reference_shots(ref.duration, raw_cuts)
+            pixels = _crop_pixels(pixels, area)
             events = style.analyze_boundaries(pixels, list(accumulate(baseline[:-1])))
             ranges = pairwise([0, *[event.frame for event in events], frames])
             pulses = style.find_flash_pulses(pixels)
@@ -91,9 +140,10 @@ def analyze(
             for (a, b), incoming in zip(ranges, [None, *events])
         ])
         cuts.append(len(events))
+        active.append(area)
         pixels_by_ref.append(pixels)
         offset += frames
     if sum(map(len, tracks)) > MAX_SHOTS:
         raise EditError(f"Use at most {MAX_SHOTS} detected shots across your references.")
     pixels = pixels_by_ref[0] if len(refs) == 1 else np.concatenate(pixels_by_ref)
-    return ReferenceStyle(pixels, _blend(tracks), flashes, cuts)
+    return ReferenceStyle(pixels, _blend(tracks), flashes, cuts, active)

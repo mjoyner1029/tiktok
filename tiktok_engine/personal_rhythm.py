@@ -91,7 +91,7 @@ def supported(cuts: list[int], onsets: list[int], end: int) -> bool:
         shifted = [c + offset for c in cuts if 0 < c + offset < end]
         if shifted:
             controls.append(_hits(shifted, onsets) / len(shifted))
-    return bool(controls) and observed >= 0.38 and observed >= np.mean(controls) + 0.13
+    return bool(controls and observed >= 0.38 and observed >= float(np.mean(controls)) + 0.13)
 
 
 def snap_cuts(lengths: list[int], onsets: list[int], minimum: int, audio_end: int):
