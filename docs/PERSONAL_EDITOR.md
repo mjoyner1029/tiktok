@@ -134,7 +134,9 @@ Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
   sequence, using different moments within each source clip. **Fill** adjusts crop placement with a visual saliency cue and
   applies inferred pan/zoom when the reference shows coherent frame movement.
   The planner prefers intact moments over sampled windows with an apparent
-  pre-existing hard cut, and the report flags any such windows it still uses.
+  pre-existing hard cut. For short inputs it also tries to pack the whole
+  edit into uninterrupted source scenes. The report flags known or probable
+  source cuts that still fall inside a planned shot.
   **Fit** preserves the entire frame and disables added pan/zoom. Rules-only mode doesn't infer subjects or story. Optional local AI uses
   visual cues to order the available footage.
 - **Graphics:** Rebuilds a recording overlay with a red dot beside REC, two

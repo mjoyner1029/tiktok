@@ -254,6 +254,47 @@ def _allocate(
     raise EditError("Add a longer continuous clip for the reference’s longer shots.")
 
 
+def _source_boundaries(sources: list[Media], capacities: list[int]) -> list[list[int]]:
+    """Find safe source windows, capping extra analysis on long or large jobs."""
+    result = []
+    budget = 48 * FPS
+    for media, frames in zip(sources, capacities):
+        marks = []
+        if 2 * FPS <= frames <= min(24 * FPS, budget):
+            budget -= frames
+            try:
+                detected = _detect_cuts(media.path, 0.42)
+            except EditError:
+                # The window sampler still inspects these clips locally.
+                detected = []
+            marks = sorted({
+                round(t * FPS) for t in detected
+                if math.isfinite(t) and 0 < round(t * FPS) < frames
+            })
+        result.append(marks)
+    return result
+
+
+def _continuous_assignments(lengths, capacities, mismatch, boundaries):
+    """Try to place every selected shot wholly inside a source scene."""
+    if not any(boundaries):
+        return None
+    scenes = [
+        (source, a, b - a)
+        for source, (frames, cuts) in enumerate(zip(capacities, boundaries))
+        for a, b in zip([0, *cuts], [*cuts, frames])
+        if b - a >= MIN_SHOT_FRAMES
+    ]
+    try:
+        picks = _allocate(
+            lengths, [size for _, _, size in scenes],
+            [[row[src] for src, _, _ in scenes] for row in mismatch],
+        )
+    except EditError:
+        return None
+    return [(scenes[i][0], scenes[i][1] + offset) for i, offset in picks]
+
+
 def _validate_duration(mode: str, seconds: float | None) -> None:
     if mode not in DURATION_MODES:
         raise EditError("Choose automatic, custom, or match reference length.")
@@ -644,8 +685,14 @@ def create_edit(
     style_ranges = [reference_ranges[i] for i in style_indices]
     timeline_cues = [reference_cues[i] for i in style_indices]
     baseline_assignments = assignments
+    boundaries = _source_boundaries(sources, capacities)
+    clean_plan = _continuous_assignments(
+        lengths, capacities, [mismatch[i] for i in style_indices], boundaries
+    )
     assignments = direction.choose_shots(
-        timeline_cues, sources, capacities, lengths, baseline_assignments
+        timeline_cues, sources, capacities, lengths,
+        clean_plan if clean_plan is not None else baseline_assignments,
+        boundaries=boundaries, lock_scenes=clean_plan is not None,
     )
     direction_changes = sum(a != b for a, b in zip(assignments, baseline_assignments))
     events = []
@@ -698,20 +745,33 @@ def create_edit(
             vision_model,
             reference_aspects=[ref_aspects[analysis.beats[i].reference] for i in style_indices],
         )
-        changed_shots = sum(a != b for a, b in zip(plan.assignments, assignments))
-        assignments = plan.assignments
-        ai_reasons = plan.reasons
-        planning = {
-            "status": (
-                "ai"
-                if len(ai_reasons) == len(lengths)
-                else "mixed" if ai_reasons else "fallback"
-            ),
-            "model": plan.model,
-            "selected_shots": len(ai_reasons),
-            "changed_shots": changed_shots,
-            "note": plan.issue,
-        }
+        def source_crossings(picks):
+            return sum(
+                start < cut < start + n
+                for (src, start), n in zip(picks, lengths)
+                for cut in boundaries[src]
+            )
+
+        if source_crossings(plan.assignments) > source_crossings(assignments):
+            planning = {
+                "status": "fallback", "model": plan.model, "selected_shots": 0,
+                "changed_shots": 0, "note": "Model choices introduced extra cuts inside source shots.",
+            }
+        else:
+            changed_shots = sum(a != b for a, b in zip(plan.assignments, assignments))
+            assignments = plan.assignments
+            ai_reasons = plan.reasons
+            planning = {
+                "status": (
+                    "ai"
+                    if len(ai_reasons) == len(lengths)
+                    else "mixed" if ai_reasons else "fallback"
+                ),
+                "model": plan.model,
+                "selected_shots": len(ai_reasons),
+                "changed_shots": changed_shots,
+                "note": plan.issue,
+            }
     shot_report = []
     typeface = None
     flash_times = []
@@ -801,7 +861,9 @@ def create_edit(
                         "source_framing": shot_cue.role,
                         "reference_scale": round(reference_cue.scale, 2),
                         "source_scale": round(shot_cue.scale, 2),
-                        "possible_cut_inside_source": bool(shot_cue.internal_jump),
+                        "possible_cut_inside_source": bool(shot_cue.internal_jump) or any(
+                            start < cut < start + frames for cut in boundaries[source]
+                        ),
                         "reference_motion": list(
                             round(v, 3) for v in (wanted_motion.zoom, wanted_motion.x, wanted_motion.y)
                         ),

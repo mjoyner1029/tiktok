@@ -6,7 +6,7 @@ Only numeric features are kept from the sampled source windows.
 from __future__ import annotations
 
 import math
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -141,16 +141,22 @@ def _cut_cost(a, b, sa, sb, same_source):
     return 0.50 * scale_change + 0.22 * energy_change + (0.12 if same_source else 0)
 
 
-def _sample(sources, capacities):
+def _sample(sources, capacities, boundaries):
     result = []
-    for media, capacity in zip(sources, capacities):
+    for media, capacity, cuts in zip(sources, capacities, boundaries):
         if not capacity:
             result.append([])
             continue
         # Analyze short continuous windows across each clip, not just its opener.
         # Bound the number of decodes even for long phone clips.
         last = max(0, capacity - 22)
-        starts = sorted({round(x) for x in np.linspace(0, last, 6)})
+        sampled = {round(x) for x in np.linspace(0, last, 6)}
+        # Include the starts of newly detected scenes instead of hoping a
+        # uniform time sample will land just after the cut.
+        if cuts:
+            selected = np.linspace(0, len(cuts) - 1, min(10, len(cuts)), dtype=int)
+            sampled.update(cuts[i] for i in selected if cuts[i] <= last)
+        starts = sorted(sampled)
         windows = []
         for start in starts:
             try:
@@ -163,8 +169,14 @@ def _sample(sources, capacities):
     return result
 
 
-def choose_shots(reference, sources, capacities, lengths, baseline):
-    samples = _sample(sources, capacities)
+def choose_shots(reference, sources, capacities, lengths, baseline, *, boundaries=None, lock_scenes=False):
+    boundaries = boundaries if boundaries is not None else [[] for _ in sources]
+    samples = _sample(sources, capacities, boundaries)
+
+    def crosses(pick, size):
+        source, start = pick
+        cuts = boundaries[source]
+        return bisect_left(cuts, start + size) - bisect_right(cuts, start)
     picks = baseline.copy()
     cues = {}
 
@@ -195,7 +207,7 @@ def choose_shots(reference, sources, capacities, lengths, baseline):
         spans.sort()
 
     def score(i, pick, measured):
-        total = _shot_cost(reference[i], measured)
+        total = _shot_cost(reference[i], measured) + 1.5 * crosses(pick, lengths[i])
         if i:
             total += _cut_cost(reference[i-1], reference[i], chosen[i-1], measured, picks[i-1][0] == pick[0])
         if i + 1 < len(reference):
@@ -212,7 +224,10 @@ def choose_shots(reference, sources, capacities, lengths, baseline):
             for s, windows in enumerate(clips):
                 spans = occupancy[s]
                 for _, first, approx in windows:
-                    if first + size > capacities[s] or (s, first) == picks[i]:
+                    if (
+                        first + size > capacities[s] or (s, first) == picks[i]
+                        or (lock_scenes and crosses((s, first), size))
+                    ):
                         continue
                     k = bisect_left(spans, (first,))
                     if (k and spans[k-1][1] > first) or (k < len(spans) and spans[k][0] < first + size):
