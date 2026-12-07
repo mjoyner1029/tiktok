@@ -14,6 +14,8 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from . import personal_cadence as cadence
+
 DEFAULT_VISION_MODEL = "gemma3:4b"
 VISION_MODELS = ("gemma3:4b", "gemma3:12b", "gemma3:27b")
 FPS = 30
@@ -279,13 +281,16 @@ def _target_frames(
 
 
 def _allocate_cadence(
-    reference_lengths: list[int], total: int, count: int, reference_ids: list[int] | None = None
+    reference_lengths: list[int], total: int, count: int, reference_ids: list[int] | None = None,
+    emphasis: list[cadence.Emphasis] | None = None,
 ) -> tuple[list[int], list[int]]:
     """Sample a shorter style sequence or repeat the rhythm for a longer edit."""
     n = len(reference_lengths)
     if total == sum(reference_lengths) and count == n:
         return list(range(n)), reference_lengths.copy()
-    if count <= n:
+    if count < n and emphasis is not None:
+        indices = cadence.sample(count, emphasis)
+    elif count <= n:
         indices = [round(i * (n - 1) / max(1, count - 1)) for i in range(count)]
     else:
         indices = [i % n for i in range(count)]
@@ -295,7 +300,10 @@ def _allocate_cadence(
             # A short edit should still take at least one cue from each ref
             # if the target provides enough shot slots to do so.
             _, slot, beat = min(
-                (abs(i - j), slot, j)
+                (
+                    cadence.selection_cost(indices, slot, j, emphasis)
+                    if emphasis is not None else abs(i - j), slot, j
+                )
                 for j, owner in enumerate(reference_ids) if owner == missing
                 for slot, i in enumerate(indices) if coverage[reference_ids[i]] > 1
             )
@@ -329,7 +337,9 @@ def _allocate_cadence(
     return indices, lengths
 
 
-def _adapt_plan(mode, requested, reference_lengths, capacities, reference_mismatch, reference_ids=None):
+def _adapt_plan(
+    mode, requested, reference_lengths, capacities, reference_mismatch, reference_ids=None, emphasis=None,
+):
     reference_total = sum(reference_lengths)
     target = _target_frames(mode, requested, reference_total, capacities)
     if mode == "match":
@@ -344,19 +354,24 @@ def _adapt_plan(mode, requested, reference_lengths, capacities, reference_mismat
         max_count, max(1, round(target * len(reference_lengths) / reference_total))
     )
     while True:
-        indices, lengths = _allocate_cadence(reference_lengths, target, count, reference_ids)
-        try:
-            assignments = _allocate(
-                lengths, capacities, [reference_mismatch[i] for i in indices]
+        # If retaining a long or accented shot won't fit the available clips,
+        # retry the same cut count without the preference before adding cuts.
+        for preference in (emphasis, None) if emphasis is not None and count < len(reference_lengths) else (None,):
+            indices, lengths = _allocate_cadence(
+                reference_lengths, target, count, reference_ids, preference
             )
-            return target, indices, lengths, assignments
-        except EditError:
-            if count == max_count:
-                raise EditError(
-                    "This target does not fit the continuous footage available. Add longer clips or choose a shorter target."
-                ) from None
-            # Short source clips can require a denser cadence than the reference.
-            count = min(max_count, count + max(1, count // 4))
+            try:
+                assignments = _allocate(
+                    lengths, capacities, [reference_mismatch[i] for i in indices]
+                )
+                return target, indices, lengths, assignments
+            except EditError:
+                pass
+        if count == max_count:
+            raise EditError(
+                "This target does not fit the continuous footage available. Add longer clips or choose a shorter target."
+            )
+        count = min(max_count, count + max(1, count // 4))
 
 
 def _dimensions(media: Media) -> tuple[int, int]:
@@ -507,6 +522,9 @@ def create_edit(
     analysis = personal_references.analyze(refs, sensitivity, _detect_cuts)
     pixels = analysis.pixels
     reference_total = len(pixels)
+    ref_starts = [0]
+    for media in refs[:-1]:
+        ref_starts.append(ref_starts[-1] + round(media.duration * FPS))
     reference_ranges = [beat.span for beat in analysis.beats]
     reference_lengths = [beat.length for beat in analysis.beats]
     ref_aspects = [media.width / media.height for media in refs]
@@ -555,9 +573,10 @@ def create_edit(
         for v in reference_visuals
     ]
     capacities = [math.floor(m.duration * FPS + 1e-6) for m in sources]
+    emphasis = cadence.measure_emphasis(analysis.beats, analysis.flashes, reference_cues)
     total, style_indices, lengths, assignments = _adapt_plan(
         duration_mode, duration_seconds, reference_lengths, capacities, mismatch,
-        [beat.reference for beat in analysis.beats],
+        [beat.reference for beat in analysis.beats], emphasis,
     )
     style_ranges = [reference_ranges[i] for i in style_indices]
     timeline_cues = [reference_cues[i] for i in style_indices]
@@ -574,7 +593,14 @@ def create_edit(
             beat = analysis.beats[style_index]
             previous = analysis.beats[previous_index]
             event = beat.incoming
-            if event is None or beat.reference != previous.reference:
+            needs_pair = event is not None and event.kind in {
+                "dissolve", "directional_wipe", "whip_blur", "dip_to_black",
+            }
+            if (
+                event is None
+                or beat.reference != previous.reference
+                or (needs_pair and previous_index != style_index - 1)
+            ):
                 events.append(style.Transition(frame, "hard_cut"))
             else:
                 prior = lengths[slot - 1] / previous.length
@@ -703,6 +729,9 @@ def create_edit(
                     "duration": round(duration, 3),
                     "source": source + 1,
                     "style_reference": analysis.beats[style_indices[i]].reference + 1,
+                    "reference_time": round(
+                        (a - ref_starts[analysis.beats[style_indices[i]].reference]) / FPS, 3
+                    ),
                     "source_time": round(start / FPS, 3),
                     "direction": {
                         "reference_framing": reference_cue.role,
@@ -930,6 +959,12 @@ def create_edit(
             "shots": shot_report,
             "planning": planning,
             "direction": {"changed_from_cadence_plan": direction_changes},
+            "cadence": {
+                "reference_shots": len(analysis.beats),
+                "reference_flash_pulses": len(source_flashes),
+                "rendered_flash_pulses": len(flash_times),
+                "rendered_transitions": len(windows),
+            },
             "flash_times": flash_times,
             "viewfinder": {
                 "rendered": viewfinder is not None,

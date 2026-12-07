@@ -58,9 +58,14 @@ length** if timing the output to the original matters. The editor does not
 repeat footage to reach a target. If your clips cannot cover a custom length,
 it asks for more footage or a shorter target.
 
-Shorter edits sample the reference's shot rhythm; longer edits reuse its
-rhythm as a pattern on fresh source segments, not by looping the reference.
-The reference's look, framing, and supported transitions are still applied.
+Shorter edits keep the reference sequence in order but prioritize the beats
+that shape its rhythm: long holds, changes in shot scale, detected flash pulses,
+and both sides of a recognized transition. A dissolve, wipe, dip or whip depends
+on the reference's neighboring shots; when that pair cannot be preserved, the
+editor uses a clean cut instead of inserting an unrelated effect. Longer edits
+reuse the rhythm on fresh source segments, not by looping the reference footage.
+The style report maps output shots to their reference times and shows which
+flashes and transitions were rendered.
 If you select **Use first reference audio**, the soundtrack stays at its original
 speed. Shorter edits trim it, and longer edits have silence after it ends.
 Only the first reference supplies audio; other references contribute visual style only.

@@ -78,7 +78,7 @@ function showStyle(style) {
   };
   const effectCount = style.transitions.filter(t => t.rendered === "approximated").length;
   $("style-summary").textContent =
-    `${style.shots.length} shots analyzed · ${effectCount} transition effects and ${style.flash_times.length} in-shot flashes approximated. ${style.viewfinder.status}.` +
+    `${style.shots.length} shots analyzed · ${effectCount} transition effects and ${style.flash_times.length} in-shot flashes rendered from ${style.cadence.reference_flash_pulses} detected in the references. ${style.viewfinder.status}.` +
     (style.viewfinder.font ? ` Font: ${style.viewfinder.font} (${style.viewfinder.font_match}).` : "");
   const plan = style.planning;
   $("planning-summary").textContent = plan.status === "off"
@@ -89,7 +89,7 @@ function showStyle(style) {
     const transition = style.transitions[i - 1];
     const entry = transition ? `${names[transition.type] || transition.type}${transition.direction ? " " + transition.direction : ""} (${transition.rendered}), ` : "";
     item.textContent =
-      `${shot.time.toFixed(2)}s: ${entry}reference ${shot.style_reference}, clip ${shot.source} at ${shot.source_time.toFixed(2)}s, ` +
+      `${shot.time.toFixed(2)}s: ${entry}reference ${shot.style_reference} at ${shot.reference_time.toFixed(2)}s, clip ${shot.source} at ${shot.source_time.toFixed(2)}s, ` +
       `${shot.direction.reference_framing} (reference) → ${shot.direction.source_framing} (selected), ${shot.grade}, motion: ${shot.motion}` +
       (shot.selection === "local_vision" ? `. AI pick${shot.selection_reason ? ": " + shot.selection_reason : ""}` : "");
     return item;
