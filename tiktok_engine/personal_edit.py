@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import personal_cadence as cadence
+from . import personal_color as color
 
 DEFAULT_VISION_MODEL = "gemma3:4b"
 VISION_MODELS = ("gemma3:4b", "gemma3:12b", "gemma3:27b")
@@ -145,6 +146,12 @@ def _probe(path: Path) -> Media:
         )
         if abs(rotation) % 180 == 90:
             width, height = height, width
+        if any(
+            isinstance(info, dict) and str(info.get("dv_profile")) == "5"
+            for info in video.get("side_data_list", [])
+        ):
+            raise EditError("Dolby Vision Profile 5 has no compatible HDR base layer. Export an SDR copy first.")
+        color.remember(path, video)
         return Media(
             path,
             duration,
@@ -180,7 +187,10 @@ def _detect_cuts(path: Path, sensitivity: float) -> list[float]:
         "-an",
         "-sn",
         "-vf",
-        f"scale=192:-2,setpts=PTS-STARTPTS,select='gt(scene,{sensitivity:.3f})',metadata=print:file=-",
+        color.pipeline(
+            "scale=192:-2", color.normalize(path),
+            f"setpts=PTS-STARTPTS,select='gt(scene,{sensitivity:.3f})',metadata=print:file=-",
+        ),
         "-f",
         "null",
         "-",
@@ -406,6 +416,7 @@ def _video_filter(
         f"scale={max(2, (media.width // 2) * 2)}:{max(2, (media.height // 2) * 2)}",
         "setsar=1",
         framing_filter,
+        color.normalize(media.path),
         f"fps={FPS}:start_time=0:round=near",
     ]
     if motion:
@@ -431,7 +442,7 @@ def _video_filter(
     filters.append(
         "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
     )
-    return ",".join(filters)
+    return color.pipeline(*filters)
 
 
 def _shot_audio(media: Media, start: int, frames: int, dest: Path) -> None:
@@ -461,6 +472,25 @@ def valid_overlay_text(value) -> bool:
     )
 
 
+def _frame_count(path: Path) -> int | None:
+    """Read the field, not a CSV row that can end with an HDR side-data column."""
+    for count_args, field in (((), "nb_frames"), (("-count_frames",), "nb_read_frames")):
+        out = _run(
+            "ffprobe", "-v", "error", "-select_streams", "V:0",
+            *count_args, "-show_entries", f"stream={field}", "-of", "json", *_input(path),
+        )
+        try:
+            value = json.loads(out)["streams"][0][field]
+            if isinstance(value, (str, int)) and not isinstance(value, bool):
+                number = int(value)
+                if number >= 0:
+                    return number
+        except (ValueError, KeyError, IndexError, TypeError):
+            continue
+    return None
+
+
+@color.job_color
 def create_edit(
     reference: Path | list[Path],
     footage: list[Path],
@@ -510,10 +540,16 @@ def create_edit(
             "The first reference has no soundtrack. Choose original audio or mute."
         )
     sources = [_probe(path) for path in footage]
+    if color.normalized_inputs() and color.missing_filters(_run("ffmpeg", "-hide_banner", "-filters")):
+        raise EditError(
+            "This FFmpeg build cannot convert HDR clips. Install FFmpeg with zscale and tonemap, "
+            "or select an SDR copy."
+        )
     try:
         from . import personal_direction as direction
         from . import personal_filmcraft as filmcraft
         from . import personal_references
+        from . import personal_rhythm as rhythm
         from . import personal_style as style
     except ImportError as exc:
         raise EditError(
@@ -578,6 +614,33 @@ def create_edit(
         duration_mode, duration_seconds, reference_lengths, capacities, mismatch,
         [beat.reference for beat in analysis.beats], emphasis,
     )
+    audio_rhythm = {"status": "off", "adjusted_cuts": 0}
+    # Do not change timings unless the reference soundtrack is explicitly
+    # selected and the original cuts demonstrate consistent sync to it.
+    if soundtrack == "reference" and duration_mode != "match" and len(lengths) > 1:
+        audio_end = round(ref.duration * FPS)
+        onsets = rhythm.read_onsets(ref.path, ref.duration, FPS)
+        original_cuts = sorted(
+            beat.span[0] for beat in analysis.beats if beat.reference == 0 and beat.span[0]
+        )
+        if not rhythm.supported(original_cuts, onsets, audio_end):
+            audio_rhythm["status"] = "no_clear_sync"
+        else:
+            adjusted = rhythm.snap_cuts(lengths, onsets, MIN_SHOT_FRAMES, audio_end)
+            audio_rhythm["status"] = "reference_sync"
+            if adjusted != lengths:
+                try:
+                    paced = _allocate(adjusted, capacities, [mismatch[i] for i in style_indices])
+                except EditError:
+                    # A soundtrack cue is optional; footage fitting is not.
+                    audio_rhythm["status"] = "kept_original_timing"
+                else:
+                    old_cut = new_cut = 0
+                    for before, after in zip(lengths[:-1], adjusted[:-1]):
+                        old_cut += before
+                        new_cut += after
+                        audio_rhythm["adjusted_cuts"] += int(old_cut != new_cut)
+                    lengths, assignments = adjusted, paced
     style_ranges = [reference_ranges[i] for i in style_indices]
     timeline_cues = [reference_cues[i] for i in style_indices]
     baseline_assignments = assignments
@@ -738,6 +801,7 @@ def create_edit(
                         "source_framing": shot_cue.role,
                         "reference_scale": round(reference_cue.scale, 2),
                         "source_scale": round(shot_cue.scale, 2),
+                        "possible_cut_inside_source": bool(shot_cue.internal_jump),
                         "reference_motion": list(
                             round(v, 3) for v in (wanted_motion.zoom, wanted_motion.x, wanted_motion.y)
                         ),
@@ -788,6 +852,7 @@ def create_edit(
                 "veryfast",
                 "-crf",
                 "19",
+                *color.SDR_TAGS,
                 "-video_track_timescale",
                 "30000",
                 str(video.resolve()),
@@ -892,29 +957,23 @@ def create_edit(
                 "192k",
             ]
         tmp_output = work / "result.mp4"
+        # Overlay filter negotiation can leave stream color metadata unset.
+        # Every branch feeds BT.709 pixels; mark the H.264 stream explicitly.
         _ff(
             *args,
+            *color.SDR_TAGS,
+            "-bsf:v",
+            "h264_metadata=colour_primaries=1:transfer_characteristics=1:matrix_coefficients=1:video_full_range_flag=0",
             "-t",
             f"{total / FPS:.6f}",
             "-movflags",
-            "+faststart",
+            "+faststart+write_colr",
             str(tmp_output),
         )
-        count = _run(
-            "ffprobe",
-            "-v",
-            "error",
-            "-select_streams",
-            "V:0",
-            "-show_entries",
-            "stream=nb_frames",
-            "-of",
-            "csv=p=0",
-            *_input(tmp_output),
-        ).strip()
-        if count != str(total):
+        count = _frame_count(tmp_output)
+        if count != total:
             raise EditError(
-                f"Render timing check failed ({count or 'unknown'} of {total} frames). "
+                f"Render timing check failed ({count if count is not None else 'unknown'} of {total} frames). "
                 "No partial edit was saved."
             )
         tmp_output.chmod(0o600)
@@ -1006,12 +1065,15 @@ def create_edit(
                 }
                 for event in events
             ],
+            "color_pipeline": {"hdr_inputs_converted": color.normalized_inputs()},
+            "audio_rhythm": audio_rhythm,
             "not_reconstructed": [
                 "Original filter or LUT presets",
                 "Exact retiming or speed ramps",
                 "Speech captions, logos and other custom graphics",
                 "Dialogue understanding or transcription; local AI sees still frames only",
                 "Reference music and sound effects unless reference soundtrack is selected",
+                "Baked-in captions, graphics and cuts in your source clips are not removed",
                 "Transitions without a confident supported visual cue",
             ],
         },

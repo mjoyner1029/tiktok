@@ -17,6 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from . import personal_color as color
 from . import personal_filmcraft as filmcraft
 from .personal_edit import FPS, MIN_SHOT_FRAMES, EditError, _input
 
@@ -73,7 +74,7 @@ def decode(path: Path, start: float, count: int) -> np.ndarray:
                 "-an",
                 "-sn",
                 "-vf",
-                f"fps={FPS}:start_time=0:round=near,scale={W}:{H}",
+                color.pipeline(f"fps={FPS}:start_time=0:round=near,scale={W}:{H}", color.normalize(path)),
                 "-frames:v",
                 str(count),
                 "-pix_fmt",
@@ -496,8 +497,9 @@ def render_transitions(
         "-an",
         "-c:v",
         "libx264",
-        "-pix_fmt",
-        "yuv420p",
+        "-vf",
+        "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+        *color.SDR_TAGS,
         "-threads",
         "2",
         "-preset",
@@ -667,7 +669,7 @@ def detect_viewfinder(path: Path, aspect: float = 16 / 9) -> Viewfinder | None:
                 "-an",
                 "-sn",
                 "-vf",
-                "fps=2,scale=384:216,format=gray",
+                color.pipeline("fps=2,scale=384:216", color.normalize(path), "format=gray"),
                 "-c:v",
                 "rawvideo",
                 "-threads",

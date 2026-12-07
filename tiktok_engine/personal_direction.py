@@ -25,6 +25,7 @@ class ShotCue:
     motion: style.Motion = style.Motion()
     focus: tuple[float, float] = (0.5, 0.5)
     confidence: float = 0.0
+    internal_jump: float = 0.0
 
     @property
     def role(self):
@@ -42,6 +43,24 @@ def _faces():
         return None
     detector = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
     return None if detector.empty() else detector
+
+
+def _internal_jump(images: np.ndarray) -> float:
+    """Find a strong, persistent scene break inside a sampled source window."""
+    if len(images) < 5:
+        return 0.0
+    values = images[:, ::3, ::3].astype(np.float32)
+    steps = np.abs(np.diff(values, axis=0)).mean(axis=(1, 2))
+    threshold = max(21.0, 3.2 * float(np.median(steps)) + 8)
+    strength = 0.0
+    for i in range(1, len(steps) - 1):
+        d = float(steps[i])
+        if d < threshold or steps[i-1] + steps[i+1] >= 0.90 * d:
+            continue
+        persist = float(np.abs(values[i-1] - values[i+2]).mean())
+        if persist >= 0.75 * d:
+            strength = max(strength, min(1.0, d / 54))
+    return strength
 
 
 def describe(frames: np.ndarray, aspect: float) -> ShotCue:
@@ -91,7 +110,7 @@ def describe(frames: np.ndarray, aspect: float) -> ShotCue:
     return ShotCue(
         float(scale), math.log1p(energy) / 3.7,
         float(np.median([proxy[i].mean() for i in usable]) / 255),
-        motion, (float(cx), float(cy)), float(confidence),
+        motion, (float(cx), float(cy)), float(confidence), _internal_jump(proxy),
     )
 
 
@@ -109,6 +128,7 @@ def _shot_cost(wanted, source):
         + 0.52 * abs(wanted.energy - source.energy)
         + 0.25 * abs(wanted.light - source.light)
         + motion
+        + 0.85 * source.internal_jump
     )
 
 
@@ -154,12 +174,12 @@ def choose_shots(reference, sources, capacities, lengths, baseline):
             # Reuse a proxy only near its sampled time. For a fallback cut far
             # from a sample, inspect that selected range rather than guessing.
             close = min(samples[src], key=lambda row: abs(row[0] - start), default=None)
-            if close is not None and close[0] == start and length >= 22:
+            if close is not None and close[0] == start and length == 22:
                 value = close[1]
             else:
                 m = sources[src]
                 value = describe(
-                    style.decode(m.path, start / FPS, min(length, 22)), m.width / m.height
+                    style.decode(m.path, start / FPS, min(length, 36)), m.width / m.height
                 )
             cues[pick, length] = value
         return cues[pick, length]

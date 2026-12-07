@@ -80,6 +80,14 @@ function showStyle(style) {
   $("style-summary").textContent =
     `${style.shots.length} shots analyzed · ${effectCount} transition effects and ${style.flash_times.length} in-shot flashes rendered from ${style.cadence.reference_flash_pulses} detected in the references. ${style.viewfinder.status}.` +
     (style.viewfinder.font ? ` Font: ${style.viewfinder.font} (${style.viewfinder.font_match}).` : "");
+  if (style.color_pipeline.hdr_inputs_converted) {
+    $("style-summary").textContent += ` HDR converted to SDR in ${style.color_pipeline.hdr_inputs_converted} input(s).`;
+  }
+  if (style.audio_rhythm.adjusted_cuts) {
+    $("style-summary").textContent += ` ${style.audio_rhythm.adjusted_cuts} cuts nudged to reference soundtrack accents.`;
+  } else if (style.audio_rhythm.status === "no_clear_sync") {
+    $("style-summary").textContent += " No clear audio-cut pattern; visual timing preserved.";
+  }
   const plan = style.planning;
   $("planning-summary").textContent = plan.status === "off"
     ? `${style.direction.changed_from_cadence_plan} shot choices changed after matching reference framing and movement. Local AI was off.`
@@ -91,6 +99,7 @@ function showStyle(style) {
     item.textContent =
       `${shot.time.toFixed(2)}s: ${entry}reference ${shot.style_reference} at ${shot.reference_time.toFixed(2)}s, clip ${shot.source} at ${shot.source_time.toFixed(2)}s, ` +
       `${shot.direction.reference_framing} (reference) → ${shot.direction.source_framing} (selected), ${shot.grade}, motion: ${shot.motion}` +
+      (shot.direction.possible_cut_inside_source ? ". Source may already contain a cut" : "") +
       (shot.selection === "local_vision" ? `. AI pick${shot.selection_reason ? ": " + shot.selection_reason : ""}` : "");
     return item;
   }));

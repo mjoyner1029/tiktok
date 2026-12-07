@@ -68,7 +68,11 @@ The style report maps output shots to their reference times and shows which
 flashes and transitions were rendered.
 If you select **Use first reference audio**, the soundtrack stays at its original
 speed. Shorter edits trim it, and longer edits have silence after it ends.
-Only the first reference supplies audio; other references contribute visual style only.
+Only the first reference supplies audio; other references contribute visual
+style only. When the first reference's cuts show a clear timing relationship
+to soundtrack attacks, the editor can move nearby cuts by up to two frames
+without changing runtime. It preserves the visual plan when evidence is weak
+or the shift would make the footage not fit.
 
 ## Optional: local AI shot selection
 
@@ -123,10 +127,14 @@ Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
   to compare shadows, midtones and highlights in Oklab. It grades the shot
   only if the measured color match improves and reduces the cast on pixels
   likely to be skin tones. It approximates an SDR look, not an original
-  grading preset or an exact LUT.
+  grading preset or an exact LUT. Tagged HDR10/PQ and HLG inputs are converted
+  to Rec.709 SDR before analysis and export. HDR needs an FFmpeg build with
+  `zscale` and `tonemap`. Proprietary Dolby Vision Profile 5 requires an SDR copy.
 - **Framing and movement:** Looks for similar shot scale and movement across the
   sequence, using different moments within each source clip. **Fill** adjusts crop placement with a visual saliency cue and
   applies inferred pan/zoom when the reference shows coherent frame movement.
+  The planner prefers intact moments over sampled windows with an apparent
+  pre-existing hard cut, and the report flags any such windows it still uses.
   **Fit** preserves the entire frame and disables added pan/zoom. Rules-only mode doesn't infer subjects or story. Optional local AI uses
   visual cues to order the available footage.
 - **Graphics:** Rebuilds a recording overlay with a red dot beside REC, two
