@@ -312,7 +312,7 @@ class RenderFixtures(unittest.TestCase):
             )
             self.assertTrue(
                 any(
-                    s["grade"] == "FilmCraft tonal match"
+                    s["grade"] in {"Reference tone curve and palette match", "FilmCraft tonal match"}
                     for s in profile["style"]["shots"]
                 )
             )

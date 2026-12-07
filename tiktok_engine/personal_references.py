@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 
 from . import personal_style as style
+from . import personal_flash as flash
 from .personal_edit import FPS, MAX_REFERENCE_SEC, MAX_SHOTS, MIN_SHOT_FRAMES, EditError, Media, _reference_shots
 
 
@@ -126,6 +127,15 @@ def analyze(
             baseline = _reference_shots(ref.duration, raw_cuts)
             pixels = _crop_pixels(pixels, area)
             events = style.analyze_boundaries(pixels, list(accumulate(baseline[:-1])))
+            tuned = []
+            for event in events:
+                if event.kind == "white_flash":
+                    candidates = range(max(1, event.frame-event.before), min(len(pixels)-1, event.frame+event.after))
+                    peak = max(candidates, key=lambda i: float(pixels[i].mean()), default=None)
+                    if peak is not None:
+                        event = replace(event, light=flash.measure(pixels, peak, event.strength))
+                tuned.append(event)
+            events = tuned
             ranges = pairwise([0, *[event.frame for event in events], frames])
             pulses = style.find_flash_pulses(pixels)
             for event in events:

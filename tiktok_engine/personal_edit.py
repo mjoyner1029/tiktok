@@ -451,7 +451,6 @@ def _video_filter(
     grade: str = "",
     motion: str = "",
     crop: tuple[float, float] = (0.5, 0.5),
-    flashes: dict[int, float] | None = None,
 ) -> str:
     if framing == "fit":
         framing_filter = (
@@ -483,10 +482,6 @@ def _video_filter(
             "format=yuv420p",
         ]
     )
-    for offset, strength in sorted((flashes or {}).items()):
-        filters.append(
-            f"drawbox=color=white@{strength:.3f}:t=fill:enable='eq(n,{offset})'"
-        )
     # The concat stream is later decoded under a frame-counted overlay filter.
     # Constant output color metadata prevents FFmpeg from rebuilding that filter
     # when adjoining phone clips disagree about pixel tags.
@@ -599,6 +594,8 @@ def create_edit(
     try:
         from . import personal_direction as direction
         from . import personal_filmcraft as filmcraft
+        from . import personal_flash as flash
+        from . import personal_look as look
         from . import personal_references
         from . import personal_rhythm as rhythm
         from . import personal_style as style
@@ -792,7 +789,7 @@ def create_edit(
             }
     shot_report = []
     typeface = None
-    flash_times = []
+    pulse_looks = {}
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".render-", dir=output.parent) as tmp:
         work = Path(tmp)
@@ -804,12 +801,12 @@ def create_edit(
             duration = frames / FPS
             a, b = style_ranges[i]
             ref_pixels = pixels[a:b]
-            flashes = {}
             for ref_frame, strength in source_flashes.items():
                 if a <= ref_frame < b:
-                    frame_offset = min(frames - 1, (ref_frame - a) * frames // (b - a))
-                    flashes[frame_offset] = max(strength, flashes.get(frame_offset, 0))
-            flash_times.extend(round((ref_t + n) / FPS, 3) for n in sorted(flashes))
+                    moment = ref_t + min(frames - 1, (ref_frame - a) * frames // (b - a))
+                    observed = flash.measure(pixels, ref_frame, strength)
+                    if observed and (moment not in pulse_looks or pulse_looks[moment].strength < strength):
+                        pulse_looks[moment] = observed
             # Keep the decoded source working set bounded. Motion is scored on
             # contiguous frames rather than widely separated stills.
             source_pixels = style.decode(m.path, start / FPS, min(frames, 36))
@@ -843,27 +840,25 @@ def create_edit(
             crop = direction.crop_anchor(
                 reference_cue, shot_cue, m.width / m.height, width / height
             )
-            computed_grade = (
-                filmcraft.estimate_grade(ref_pixels, source_pixels)
-                if color_match
-                else None
+            quiet = [j for j in range(a,b) if j not in source_flashes]
+            filtered = pixels[quiet] if quiet else ref_pixels
+            grade_src = (
+                look.visible_pixels(source_pixels, m.width/m.height, width/height, crop)
+                if framing == "fill" else source_pixels
             )
+            computed_grade = look.fit(filtered, grade_src) if color_match else None
+            fallback_grade = None
+            if color_match and computed_grade is None:
+                fallback_grade = filmcraft.estimate_grade(filtered, grade_src)
             grade = ""
-            if computed_grade is not None:
+            if computed_grade is not None or fallback_grade is not None:
                 lut = work / f"grade-{i:03}.cube"
-                filmcraft.write_grade_lut(computed_grade, lut)
+                if computed_grade is not None:
+                    look.write_lut(computed_grade, lut)
+                else:
+                    filmcraft.write_grade_lut(fallback_grade, lut)
                 grade = f"lut3d=file={lut.name}:interp=tetrahedral"
-            vf = _video_filter(
-                m,
-                width,
-                height,
-                frames,
-                framing,
-                grade,
-                motion,
-                crop,
-                flashes,
-            )
+            vf = _video_filter(m, width, height, frames, framing, grade, motion, crop)
             shot_report.append(
                 {
                     "time": round(ref_t / FPS, 3),
@@ -889,8 +884,9 @@ def create_edit(
                     "selection": "local_vision" if i in ai_reasons else "rules",
                     "selection_reason": ai_reasons.get(i, ""),
                     "grade": (
-                        "FilmCraft tonal match"
-                        if grade
+                        "Reference tone curve and palette match"
+                        if computed_grade is not None
+                        else "FilmCraft tonal match" if fallback_grade is not None
                         else "No useful change" if color_match else "Off"
                     ),
                     "motion": (
@@ -956,7 +952,7 @@ def create_edit(
             "-i",
             str(playlist),
         ]
-        if windows or viewfinder:
+        if windows or viewfinder or pulse_looks:
             # Normalize the edit list into an MP4 first. Decoding directly from
             # a concat demuxer can drop reordered frames at short GOP boundaries.
             plate = work / "assembled.mp4"
@@ -972,10 +968,10 @@ def create_edit(
                 f"{total / FPS:.6f}",
                 str(plate),
             )
-            if windows:
+            if windows or pulse_looks:
                 transitioned = work / "transitioned.mp4"
                 style.render_transitions(
-                    plate, transitioned, width, height, total, windows
+                    plate, transitioned, width, height, total, windows, pulses=pulse_looks
                 )
                 plate = transitioned
             args = (["-reinit_filter", "0"] if viewfinder else []) + _input(plate)
@@ -1102,10 +1098,10 @@ def create_edit(
             "cadence": {
                 "reference_shots": len(analysis.beats),
                 "reference_flash_pulses": len(source_flashes),
-                "rendered_flash_pulses": len(flash_times),
+                "rendered_flash_pulses": len(pulse_looks),
                 "rendered_transitions": len(windows),
             },
-            "flash_times": flash_times,
+            "flash_times": [round(frame / FPS, 3) for frame in sorted(pulse_looks)],
             "viewfinder": {
                 "rendered": viewfinder is not None,
                 "label": (title or None) if viewfinder else None,
@@ -1113,6 +1109,7 @@ def create_edit(
                 "typography_reference": typography_reference,
                 "font": typeface,
                 "font_match": typography_match,
+                "silhouette_score": round(viewfinder.face_score, 3) if viewfinder and viewfinder.face and not font_path else None,
                 "status": (
                     "Recording overlay applied"
                     if viewfinder and recording_overlay

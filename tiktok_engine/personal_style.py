@@ -10,7 +10,7 @@ import math
 import shutil
 import subprocess
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from pathlib import Path
 
@@ -19,6 +19,8 @@ import numpy as np
 
 from . import personal_color as color
 from . import personal_filmcraft as filmcraft
+from . import personal_flash as flash
+from . import personal_type as typography
 from .personal_edit import FPS, MIN_SHOT_FRAMES, EditError, _active_crop_filter, _input
 
 # Frame-for-frame timing at low cost. Descriptor quantiles use unmasked pixels;
@@ -36,6 +38,7 @@ class Transition:
     after: int = 0
     strength: float = 0.0
     direction: str = ""
+    light: flash.Light | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -186,7 +189,14 @@ def find_flash_pulses(rgb: np.ndarray) -> dict[int, float]:
         surround = (a + b) * 0.5
         rise = peak - surround
         avg = float(rise.mean())
-        if avg < 43 or float(np.mean(rise > 28)) < 0.65:
+        full = avg >= 43 and float(np.mean(rise > 28)) >= .65
+        # A light leak can bloom across one side without whitening the whole
+        # frame. Require returning anatomy and a large one-sided bright gain.
+        concentrated = (
+            avg >= 15 and float(np.mean(rise > 55)) >= .19
+            and float(np.mean(rise < -24)) < .10 and float(np.mean(np.abs(a-b))) < 17
+        )
+        if not (full or concentrated):
             continue
         pulses[i] = round(min(0.9, avg / max(60, 255 - float(surround.mean()))), 3)
     return pulses
@@ -432,7 +442,9 @@ def _effects(buf: list[np.ndarray], split: int, event: Transition):
                 1, split if i < split else len(buf) - split
             )
             alpha = max(0.0, 1 - distance) * event.strength
-            if event.kind == "whip_blur":
+            if event.kind == "white_flash" and event.light is not None:
+                yield flash.render(image, event.light, max(0.0, 1 - distance))
+            elif event.kind == "whip_blur":
                 h, w = image.shape[:2]
                 horizontal = event.direction in {"left", "right"}
                 sign = 1 if event.direction in {"right", "down"} else -1
@@ -460,6 +472,7 @@ def render_transitions(
     height: int,
     total: int,
     windows: list[tuple[int, int, Transition]],
+    *, pulses: dict[int, flash.Light] | None = None,
 ) -> None:
     """Replace transition windows in place without altering frame count or audio."""
     ffmpeg = shutil.which("ffmpeg")
@@ -510,6 +523,7 @@ def render_transitions(
         "30000",
         str(output),
     ]
+    pulses = pulses or {}
     framesize = width * height * 3
     reader = writer = None
     try:
@@ -531,10 +545,14 @@ def render_transitions(
                 if event is not None and event[0] <= i < event[1]:
                     buf.append(np.frombuffer(data, np.uint8).reshape(height, width, 3))
                     if i + 1 == event[1]:
-                        for image in _effects(buf, event[2].frame - event[0], event[2]):
-                            writer.stdin.write(image.tobytes())
+                        for j, image in enumerate(_effects(buf, event[2].frame - event[0], event[2]), event[0]):
+                            pulse = pulses.get(j)
+                            writer.stdin.write((flash.render(image, pulse) if pulse else image).tobytes())
                         buf.clear()
                         event = next(events, None)
+                elif i in pulses:
+                    image = np.frombuffer(data, np.uint8).reshape(height, width, 3)
+                    writer.stdin.write(flash.render(image, pulses[i]).tobytes())
                 else:
                     writer.stdin.write(data)
             reader.stdout.close()
@@ -563,6 +581,9 @@ class Viewfinder:
     right_width: float = 0.082
     ink_weight: float = 0.54
     reference_aspect: float = 16 / 9
+    face: str | None = None
+    face_score: float = 0.0
+    standalone_rec: bool = False
 
 
 def viewfinder_geometry(
@@ -633,6 +654,13 @@ def viewfinder_geometry(
         if abs(l[1] - r[1]) < 0.028 and 0.63 < l[2] / r[2] < 1.6
     ]
     if not pairs:
+        # Some references use a wider title on the other side. A persistent
+        # left label flanked by plus marks can still supply the REC geometry.
+        for l in left:
+            cx, cy, height, width, density = l
+            if sum(x < cx and abs(y-cy) < .024 for x,y in marks) >= 2:
+                return Viewfinder(cx, 1-cx, cy, height, True, False, width, width,
+                                  density, aspect, standalone_rec=True)
         return None
     l, r = min(pairs, key=lambda pair: abs(pair[0][1] - pair[1][1]))
     cy, height = (l[1] + r[1]) / 2, (l[2] + r[2]) / 2
@@ -669,7 +697,7 @@ def detect_viewfinder(path: Path, aspect: float = 16 / 9, *, active_area=None) -
                 "-an",
                 "-sn",
                 "-vf",
-                color.pipeline("fps=2", _active_crop_filter(active_area), "scale=384:216", color.normalize(path), "format=gray"),
+                color.pipeline("fps=2", _active_crop_filter(active_area), "scale=768:432", color.normalize(path), "format=gray"),
                 "-c:v",
                 "rawvideo",
                 "-threads",
@@ -684,20 +712,28 @@ def detect_viewfinder(path: Path, aspect: float = 16 / 9, *, active_area=None) -
         )
     except (subprocess.SubprocessError, OSError):
         return None
-    if not call.stdout or len(call.stdout) % (384 * 216):
+    if not call.stdout or len(call.stdout) % (768 * 432):
         return None
-    return viewfinder_geometry(
-        np.frombuffer(call.stdout, np.uint8).reshape(-1, 216, 384), aspect
-    )
+    high = np.frombuffer(call.stdout, np.uint8).reshape(-1, 432, 768)
+    low = np.stack([cv2.resize(im, (384,216), interpolation=cv2.INTER_AREA) for im in high])
+    layout = viewfinder_geometry(low, aspect)
+    if layout is None:
+        return None
+    key, score = typography.fit_video(high, layout)
+    if layout.standalone_rec and key is None:
+        return None
+    return replace(layout, face=key, face_score=score)
 
 
 _BUNDLED_FONT = Path(__file__).with_name("personal_assets") / "ArchivoBlack-Regular.ttf"
 
 
-def viewfinder_font(custom_font: Path | None = None):
+def viewfinder_font(custom_font: Path | None = None, face: str | None = None):
     from PIL import ImageFont
 
     try:
+        if face and not custom_font:
+            return typography.load(face)
         font = ImageFont.truetype(str(custom_font or _BUNDLED_FONT), 96)
     except OSError as exc:
         if custom_font:
@@ -726,7 +762,7 @@ def render_viewfinder(
 
     from PIL import Image, ImageDraw
 
-    font = viewfinder_font(custom_font)
+    font = viewfinder_font(custom_font, layout.face)
     font_name = " ".join(font.getname())
     overlay = np.zeros((height, width, 4), np.uint8)
     light = (250, 250, 250, 245)
@@ -750,7 +786,7 @@ def render_viewfinder(
         mask = Image.new("L", (max(1, box[2] - box[0]), max(1, box[3] - box[1])))
         ImageDraw.Draw(mask).text((-box[0], -box[1]), value, font=font, fill=255)
         mask = np.asarray(mask)
-        if not custom_font:
+        if not custom_font and not layout.face:
             ink_delta = layout.ink_weight - float(np.mean(mask > 127))
             amount = min(3, max(0, round(abs(ink_delta) * mask.shape[0] / 5)))
             if amount:
@@ -815,7 +851,7 @@ def _render_recording_overlay(layout, label, width, height, path, custom_font):
     """Draw constant recording marks; only the custom title is optional."""
     from PIL import Image, ImageDraw
 
-    font = viewfinder_font(custom_font)
+    font = viewfinder_font(custom_font, layout.face)
     original_size = (width, height)
     if min(width, height) < 64:
         scale = 64 / min(width, height)
@@ -841,7 +877,7 @@ def _render_recording_overlay(layout, label, width, height, path, custom_font):
         mask = Image.new("L", (box[2] - box[0], box[3] - box[1]))
         ImageDraw.Draw(mask).text((-box[0], -box[1]), value, font=font, fill=255)
         mask = np.asarray(mask)
-        if not custom_font:
+        if not custom_font and not layout.face:
             ink_delta = layout.ink_weight - float(np.mean(mask > 127))
             amount = min(3, max(0, round(abs(ink_delta) * mask.shape[0] / 5)))
             if amount:
@@ -866,7 +902,13 @@ def _render_recording_overlay(layout, label, width, height, path, custom_font):
     if label.strip():
         room = right - max(dot + radius + gap, round(width * 0.46))
         if room > 1:
-            draw_text(label, right, room, align_right=True)
+            desired = None
+            if layout.face and not custom_font:
+                target = typography.mask_for(font, label)
+                rec = typography.mask_for(font, "REC")
+                width_factor = np.clip(ratio / (rec.shape[1] / rec.shape[0]), .85, 1.48)
+                desired = target.shape[1] / target.shape[0] * width_factor
+            draw_text(label, right, room, align_right=True, wanted_ratio=desired)
     weight = max(1, round(cap * 0.09))
     for x in (left - 2 * gap, left - gap, right + gap, right + 2 * gap):
         cv2.line(overlay, (x - arm, cy), (x + arm, cy), light, weight, cv2.LINE_AA)

@@ -123,12 +123,16 @@ Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
 
 - **Transitions:** Finds hard cuts and tries to distinguish dissolves, flash
   cuts, short dips to black, whip-style blur, and directional wipes. It looks for specific pixel
-  cues and actually renders supported effects with your footage. A separate detector can restore short in-shot exposure flashes without inserting more cuts. Wipes and cross-dissolve blending use adapted FilmCraft render math. If a boundary
+  cues and actually renders supported effects with your footage. A separate detector can restore short in-shot exposure flashes without
+  inserting more cuts. Detected flashes use a measured tint and coarse light
+  falloff rather than painting every pixel white; only the low-resolution
+  intensity pattern is retained, not reference scene pixels. Wipes and cross-dissolve blending use adapted FilmCraft render math. If a boundary
   is unclassified, the report marks that it fell back to a cut.
 - **Color:** Uses [adapted FilmCraft code](../third_party/filmcraft/README.md)
-  to compare shadows, midtones and highlights in Oklab. It grades the shot
-  only if the measured color match improves and reduces the cast on pixels
-  likely to be skin tones. It approximates an SDR look, not an original
+  for the Oklab conversion and skin-tone guard. The editor compares a
+  monotonic tone curve, split-tone bias, and saturation against non-flash
+  reference frames, using the actual visible source crop as the sample.
+  It grades the shot only if the measured color match improves. It approximates an SDR look, not an original
   grading preset or an exact LUT. Tagged HDR10/PQ and HLG inputs are converted
   to Rec.709 SDR before analysis and export. HDR needs an FFmpeg build with
   `zscale` and `tonemap`. Proprietary Dolby Vision Profile 5 requires an SDR copy.
@@ -143,8 +147,8 @@ Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
   visual cues to order the available footage.
 - **Graphics:** Rebuilds a recording overlay with a red dot beside REC, two
   pairs of plus marks, and an optional title. It uses the first detected paired
-  layout for placement and typographic cues, or a default layout if none is
-  detected. It does not copy overlay pixels or captions from the references.
+  layout for placement and compares persistent REC letter shapes against
+  licensed fonts, or uses a default layout if none is detected. It does not copy overlay pixels or captions from the references.
 - **Timing and audio:** Uses the reference cut rhythm at 30 fps and renders
   effects inside the timeline without reducing its length. You can opt into
   the reference soundtrack; otherwise its music and effects aren't copied.
@@ -230,3 +234,9 @@ or target duration. Cut counts below are detector estimates, not ground truth.
 Saved renders and previously edited clips can verify the mechanics, but have
 baked-in cuts and graphics. Use original camera clips for a side-by-side check
 of shot choice, sequence, and style fidelity.
+
+The alternative **Dela Gothic One** Latin subset is from the
+[Google Fonts source](https://github.com/google/fonts/tree/main/ofl/delagothicone)
+and is distributed with [its SIL Open Font License](../tiktok_engine/personal_assets/DelaGothicOne-OFL.txt).
+The subset reduces upload size and doesn't identify the original editor's font.
+Use a supplied font file for an exact known face.
