@@ -186,3 +186,5 @@ not labels for actions, emotions, or objects. Optional local AI may interpret
 subjects and actions from sampled stills, but neither method can supply a missing
 angle or reliably reverse-engineer the reference director's intent. Give the
 editor wide, medium, and close coverage if the look depends on all three.
+
+For a practical city-recap and fit-check shooting plan, see the [ghostrideneeko field guide](GHOSTRIDE_FIELD_GUIDE.md).
