@@ -240,3 +240,25 @@ The alternative **Dela Gothic One** Latin subset is from the
 and is distributed with [its SIL Open Font License](../tiktok_engine/personal_assets/DelaGothicOne-OFL.txt).
 The subset reduces upload size and doesn't identify the original editor's font.
 Use a supplied font file for an exact known face.
+
+### Real motion in the edit
+
+When a reference shows a reliable pan or zoom path, the Fill mode applies
+intermediate crop and zoom keyframes to the footage instead of just moving
+between two endpoints. It compares that path with any motion already in the
+selected footage. Fit mode intentionally preserves the whole source frame.
+
+Where the reference gives convincing evidence of a directional whip or
+cross-zoom, the FilmCraft-based compositor shifts, scales and blurs the
+outgoing and incoming **moving** clips. Dissolves and geometric wipes now
+also sample motion on both sides instead of holding one clip's seam frame.
+Nothing is added to the running time. The shot report lists the camera
+keyframes and tells you which transitions used both moving clips.
+
+For longer, well-tracked shots with compatible movement, Reference Cut also
+maps the source positions to the reference’s speed progression. It leaves
+the selected shot duration unchanged and skips shots with retained original
+audio so speech and music stay in sync. It reports every applied time map.
+
+This is a targeted FilmCraft port, not its complete editor. It does not
+infer a motion effect for every hard cut or recover the original project.

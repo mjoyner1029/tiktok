@@ -73,12 +73,15 @@ function showStyle(style) {
     directional_wipe: "Directional wipe",
     white_flash: "White flash",
     dip_to_black: "Dip to black",
-    whip_blur: "Whip blur",
+    whip_blur: "Directional whip",
+    cross_zoom: "Cross-zoom",
     unclassified: "Unclassified transition"
   };
   const effectCount = style.transitions.filter(t => t.rendered === "approximated").length;
+  const cameraCount = style.shots.filter(s => s.camera_keyframes.length > 0).length;
+  const timingCount = style.shots.filter(s => s.timing_keyframes.length > 0).length;
   $("style-summary").textContent =
-    `${style.shots.length} shots analyzed · ${effectCount} transition effects and ${style.flash_times.length} in-shot flashes rendered from ${style.cadence.reference_flash_pulses} detected in the references. ${style.viewfinder.status}.` +
+    `${style.shots.length} shots · ${cameraCount} keyframed camera moves · ${timingCount} retimed shots · ${effectCount} transition effects and ${style.flash_times.length} in-shot flashes rendered from ${style.cadence.reference_flash_pulses} detected in the references. ${style.viewfinder.status}.` +
     (style.viewfinder.font ? ` Font: ${style.viewfinder.font} (${style.viewfinder.font_match}).` : "");
   if (style.color_pipeline.hdr_inputs_converted) {
     $("style-summary").textContent += ` HDR converted to SDR in ${style.color_pipeline.hdr_inputs_converted} input(s).`;
@@ -95,10 +98,10 @@ function showStyle(style) {
   $("shots").replaceChildren(...style.shots.map((shot, i) => {
     const item = document.createElement("li");
     const transition = style.transitions[i - 1];
-    const entry = transition ? `${names[transition.type] || transition.type}${transition.direction ? " " + transition.direction : ""} (${transition.rendered}), ` : "";
+    const entry = transition ? `${names[transition.type] || transition.type}${transition.direction ? " " + transition.direction : ""} (${transition.rendered}${transition.moving_inputs ? ", both clips moving" : ""}), ` : "";
     item.textContent =
       `${shot.time.toFixed(2)}s: ${entry}reference ${shot.style_reference} at ${shot.reference_time.toFixed(2)}s, clip ${shot.source} at ${shot.source_time.toFixed(2)}s, ` +
-      `${shot.direction.reference_framing} (reference) → ${shot.direction.source_framing} (selected), ${shot.grade}, motion: ${shot.motion}` +
+      `${shot.direction.reference_framing} (reference) → ${shot.direction.source_framing} (selected), ${shot.grade}, motion: ${shot.motion}${shot.timing_keyframes.length ? ", keyframed speed" : ""}` +
       (shot.direction.possible_cut_inside_source ? ". Source may already contain a cut" : "") +
       (shot.selection === "local_vision" ? `. AI pick${shot.selection_reason ? ": " + shot.selection_reason : ""}` : "");
     return item;

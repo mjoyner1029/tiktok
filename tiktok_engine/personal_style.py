@@ -21,6 +21,7 @@ from . import personal_color as color
 from . import personal_filmcraft as filmcraft
 from . import personal_flash as flash
 from . import personal_type as typography
+from . import personal_motion_fx as motion_fx
 from .personal_edit import FPS, MIN_SHOT_FRAMES, EditError, _active_crop_filter, _input
 
 # Frame-for-frame timing at low cost. Descriptor quantiles use unmasked pixels;
@@ -344,28 +345,38 @@ def analyze_boundaries(rgb: np.ndarray, raw_cuts: list[int]) -> list[Transition]
     for cut in valid:
         if cut in claimed:
             continue
-        # A whip requires coherent fast travel plus a blurred near-cut frame.
-        candidates_flow = [
-            _flow(images[i], images[i + 1]) for i in (cut - 2, cut, cut + 1)
-        ]
+        # Distinguish a radial approach/release from directional whip travel.
+        # Both require a fast coherent movement and a visible near-cut blur.
+        outbound = _flow(images[cut - 2], images[cut - 1])
+        inbound = _flow(images[cut], images[cut + 1])
+        follow = _flow(images[cut + 1], images[cut + 2])
         meaningful = [
-            m for m in candidates_flow if m and max(abs(m[1]), abs(m[2])) > 0.055
+            m for m in (outbound, inbound, follow)
+            if m and max(abs(m[1]), abs(m[2])) > 0.048
         ]
         blur = min(
             float(cv2.Laplacian(images[i], cv2.CV_32F).var()) for i in (cut - 1, cut)
         )
         sharp = max(
             float(cv2.Laplacian(images[i], cv2.CV_32F).var())
-            for i in (cut - 2, cut + 2)
+            for i in (max(0,cut-3),min(end-1,cut+3))
         )
-        if meaningful and sharp >= 40 and blur / sharp < 0.42:
+        blurred = sharp >= 36 and blur / sharp < 0.57
+        if (
+            blurred and outbound and inbound
+            and outbound[0] >= 1.037 and inbound[0] <= .968
+            and max(abs(v) for v in (*outbound[1:3],*inbound[1:3])) < .052
+        ):
+            power = min(.23, max(.08, 1.35 * (outbound[0] - inbound[0])))
+            report.append(Transition(cut, "cross_zoom", 4, 4, power))
+        elif meaningful and blurred:
             _, x, y, _ = max(meaningful, key=lambda m: max(abs(m[1]), abs(m[2])))
             direction = (
-                ("right" if x > 0 else "left")
-                if abs(x) >= abs(y)
+                ("right" if x > 0 else "left") if abs(x) >= abs(y)
                 else ("down" if y > 0 else "up")
             )
-            report.append(Transition(cut, "whip_blur", 3, 3, 0.75, direction))
+            report.append(Transition(cut, "whip_blur", 3, 3,
+                                     min(.23, max(.075, 1.8 * max(abs(x),abs(y)))), direction))
         else:
             jump = _diff(images[cut - 1], images[cut])
             report.append(Transition(cut, "hard_cut" if jump >= 32 else "unclassified"))
@@ -424,45 +435,30 @@ def ranges(events: list[Transition], total: int) -> list[tuple[int, int, Transit
 
 
 def _effects(buf: list[np.ndarray], split: int, event: Transition):
-    last_a, first_b = buf[split - 1], buf[split]
+    a_frames, b_frames = buf[:split], buf[split:]
     for i, image in enumerate(buf):
         p = i / max(1, len(buf) - 1)
-        if event.kind in {"dissolve", "directional_wipe"}:
-            # Footage near the boundary moves; the opposite clip is held
-            # briefly. Apply FilmCraft's mask and linear-light mix to footage only.
-            a, b = (image, first_b) if i < split else (last_a, image)
-            alpha = (
-                filmcraft.wipe_mask(image.shape[1], image.shape[0], event.direction, p)
-                if event.kind == "directional_wipe"
-                else p
-            )
-            yield filmcraft.linear_mix(a, b, alpha)
-        else:
-            distance = abs(i - split + 0.35) / max(
-                1, split if i < split else len(buf) - split
-            )
-            alpha = max(0.0, 1 - distance) * event.strength
-            if event.kind == "white_flash" and event.light is not None:
-                yield flash.render(image, event.light, max(0.0, 1 - distance))
-            elif event.kind == "whip_blur":
-                h, w = image.shape[:2]
-                horizontal = event.direction in {"left", "right"}
-                sign = 1 if event.direction in {"right", "down"} else -1
-                offset = alpha * sign * (1 if i < split else -1)
-                m = np.float32(
-                    [
-                        [1, 0, w * offset * 0.23 if horizontal else 0],
-                        [0, 1, h * offset * 0.23 if not horizontal else 0],
-                    ]
-                )
-                warped = cv2.warpAffine(
-                    image, m, (w, h), borderMode=cv2.BORDER_REFLECT_101
-                )
-                kernel = max(1, round((w if horizontal else h) * alpha * 0.055))
-                yield cv2.blur(warped, (kernel, 1) if horizontal else (1, kernel))
+        if event.kind in {"dissolve", "directional_wipe", "whip_blur", "cross_zoom"}:
+            # Use real motion on both sides, not a frozen cut frame from one.
+            a = motion_fx.moving_sample(a_frames,p)
+            b = motion_fx.moving_sample(b_frames,p)
+            if event.kind in {"whip_blur","cross_zoom"}:
+                strength = event.strength if event.strength <= .26 else event.strength*.24
+                yield motion_fx.transform_transition(a,b,p,event.kind,strength,event.direction)
             else:
-                fill = np.full_like(image, 255 if event.kind == "white_flash" else 0)
-                yield cv2.addWeighted(image, 1 - alpha, fill, alpha, 0)
+                alpha = (
+                    filmcraft.wipe_mask(image.shape[1], image.shape[0], event.direction, p)
+                    if event.kind == "directional_wipe" else p
+                )
+                yield filmcraft.linear_mix(a, b, alpha)
+        else:
+            distance = abs(i - split + 0.35) / max(1, split if i < split else len(buf) - split)
+            alpha = max(0.0, 1-distance)*event.strength
+            if event.kind == "white_flash" and event.light is not None:
+                yield flash.render(image,event.light,max(0.0,1-distance))
+            else:
+                fill = np.full_like(image,255 if event.kind=="white_flash" else 0)
+                yield cv2.addWeighted(image,1-alpha,fill,alpha,0)
 
 
 def render_transitions(

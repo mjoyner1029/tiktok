@@ -451,6 +451,7 @@ def _video_filter(
     grade: str = "",
     motion: str = "",
     crop: tuple[float, float] = (0.5, 0.5),
+    retime: str = "",
 ) -> str:
     if framing == "fit":
         framing_filter = (
@@ -469,6 +470,8 @@ def _video_filter(
         color.normalize(media.path),
         f"fps={FPS}:start_time=0:round=near",
     ]
+    if retime:
+        filters.append(retime)
     if motion:
         filters.extend(["setsar=1", motion])
     if grade:
@@ -596,6 +599,7 @@ def create_edit(
         from . import personal_filmcraft as filmcraft
         from . import personal_flash as flash
         from . import personal_look as look
+        from . import personal_motion_fx as motion_fx
         from . import personal_references
         from . import personal_rhythm as rhythm
         from . import personal_style as style
@@ -719,7 +723,7 @@ def create_edit(
             previous = analysis.beats[previous_index]
             event = beat.incoming
             needs_pair = event is not None and event.kind in {
-                "dissolve", "directional_wipe", "whip_blur", "dip_to_black",
+                "dissolve", "directional_wipe", "whip_blur", "cross_zoom", "dip_to_black",
             }
             if (
                 event is None
@@ -830,9 +834,29 @@ def create_edit(
                 difference(wanted_motion.x, existing_motion.x),
                 difference(wanted_motion.y, existing_motion.y),
             )
+            camera_keys = []
+            timing_keys = []
+            # Don't retime the video independently of retained dialogue/music.
+            can_retime = soundtrack != "original" or not m.audio
+            if (framing == "fill" or can_retime) and frames >= 8:
+                ref_path = motion_fx.observe_path(style.gray(ref_pixels), style._flow)
+                if ref_path is not None:
+                    src_grey = style.gray(source_pixels)
+                    src_path = motion_fx.observe_path(src_grey, style._flow)
+                    if src_path is None and len(src_grey) >= 6:
+                        import numpy as np
+                        if float(np.mean(np.abs(np.diff(src_grey.astype(np.float32), axis=0)))) < 2.0:
+                            src_path = (np.array([0.0,1.0]),np.zeros((2,3)))
+                    if can_retime and len(source_pixels) >= frames-1:
+                        timing_keys = motion_fx.time_remap(ref_path,src_path,frames)
+                    if framing == "fill":
+                        camera_keys = motion_fx.keyframes_from_paths(
+                            ref_path,motion_fx.warped_path(src_path,timing_keys,frames),frames
+                        )
             motion = (
-                style.motion_filter(correction, width, height, frames)
-                if framing == "fill"
+                motion_fx.keyframed_filter(camera_keys,width,height,FPS)
+                if camera_keys
+                else style.motion_filter(correction, width, height, frames) if framing == "fill"
                 else ""
             )
             shot_cue = direction.describe(source_pixels, m.width / m.height)
@@ -858,7 +882,10 @@ def create_edit(
                 else:
                     filmcraft.write_grade_lut(fallback_grade, lut)
                 grade = f"lut3d=file={lut.name}:interp=tetrahedral"
-            vf = _video_filter(m, width, height, frames, framing, grade, motion, crop)
+            vf = _video_filter(
+                m,width,height,frames,framing,grade,motion,crop,
+                retime=motion_fx.time_filter(timing_keys,FPS),
+            )
             shot_report.append(
                 {
                     "time": round(ref_t / FPS, 3),
@@ -869,6 +896,15 @@ def create_edit(
                         (a - ref_starts[analysis.beats[style_indices[i]].reference]) / FPS, 3
                     ),
                     "source_time": round(start / FPS, 3),
+                    "timing_keyframes": [
+                        {"source_frame": key.frame, "output_frame": round(key.output_frame,3)}
+                        for key in timing_keys
+                    ],
+                    "camera_keyframes": [
+                        {"frame": key.frame, "zoom": round(key.zoom,3),
+                         "x": round(key.x,3), "y": round(key.y,3)}
+                        for key in camera_keys
+                    ],
                     "direction": {
                         "reference_framing": reference_cue.role,
                         "source_framing": shot_cue.role,
@@ -890,7 +926,7 @@ def create_edit(
                         else "No useful change" if color_match else "Off"
                     ),
                     "motion": (
-                        (
+                        "Reference camera keyframes" if camera_keys else (
                             "Zoom and pan"
                             if correction.zoom and (correction.x or correction.y)
                             else "Zoom" if correction.zoom else "Pan"
@@ -1140,6 +1176,8 @@ def create_edit(
                         0,
                     ),
                     "direction": event.direction or None,
+                    "moving_inputs": event.kind in {"cross_zoom", "whip_blur", "dissolve", "directional_wipe"}
+                    and any(t is event for _, _, t in windows),
                 }
                 for event in events
             ],
