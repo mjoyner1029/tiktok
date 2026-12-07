@@ -1,0 +1,24 @@
+{
+  "source": "https://www.tiktok.com/t/ZPNGGa3o8/",
+  "reference": "https://www.tiktok.com/t/ZPNnQhF7V/",
+  "fps": 30,
+  "frames": 240,
+  "purpose": "A manually sequenced arrival, exploration, product reveal and resolution, not a substitute for a test using unedited camera originals.",
+  "shots": [
+    {"start": 4, "frames": 14, "beat": "Establish the storefront"},
+    {"start": 32, "frames": 22, "beat": "Establish the crowd"},
+    {"start": 83, "frames": 7, "beat": "Cut in to the person entering"},
+    {"start": 212, "frames": 10, "beat": "Return to the crowd before moving inside"},
+    {"start": 314, "frames": 24, "beat": "Follow the amber stairwell"},
+    {"start": 224, "frames": 12, "beat": "Bridge with the cooler stairs angle"},
+    {"start": 240, "frames": 15, "beat": "Reveal the clothing floor"},
+    {"start": 399, "frames": 9, "beat": "Move down to the rack"},
+    {"start": 166, "frames": 12, "beat": "Glasses insert"},
+    {"start": 272, "frames": 8, "beat": "Display insert"},
+    {"start": 369, "frames": 22, "beat": "Return to a person and the room"},
+    {"start": 105, "frames": 30, "beat": "Hold on the pink sneaker reveal"},
+    {"start": 350, "frames": 15, "beat": "Second angle on the sneaker"},
+    {"start": 469, "frames": 8, "beat": "One final shelf cutaway"},
+    {"start": 499, "frames": 32, "beat": "Resolve on the wide store shot"}
+  ]
+}

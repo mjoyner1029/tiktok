@@ -1,17 +1,27 @@
-# TikTok Style Engine 🎬
+# TikTok Style Engine
 
-**Production-grade AI-powered video creation platform with conversational chat interface.**
+## Personal editor: Reference Cut
 
-Upload your videos and share a TikTok you like — our AI analyzes the editing style and creates a matching video through natural conversation.
+Paste a TikTok share link or drop in a reference video, then add your own clips.
+Reference Cut runs on your Mac and exports an MP4 using the reference's cut
+timing, detected transition effects, shot motion, framing, and estimated color curves. Your footage is not sent to a
+cloud service.
 
-**✅ 100% Complete & Production Ready**
+```sh
+brew install ffmpeg yt-dlp
+python3 -m venv .personal-venv
+source .personal-venv/bin/activate
+python -m pip install -r requirements-personal.txt
+python -m tiktok_engine.personal
+```
 
-[![Tests](https://img.shields.io/badge/tests-25%20passing-brightgreen)]() 
-[![Coverage](https://img.shields.io/badge/coverage-42%25-yellow)]()
-[![Production](https://img.shields.io/badge/status-production--ready-blue)]()
-[![Chat](https://img.shields.io/badge/chat-enabled-purple)]()
+Open **http://127.0.0.1:8765**. See the [personal editor guide](docs/PERSONAL_EDITOR.md)
+for formats, audio options, and what the editor can match.
 
 ---
+
+The rest of this README describes the separate chat/SaaS prototype. It is
+not needed for Reference Cut and should not be treated as production-ready.
 
 ## 🚀 NEW: Chat-Based Interface
 
