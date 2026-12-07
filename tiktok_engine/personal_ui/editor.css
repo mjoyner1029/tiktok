@@ -7,12 +7,12 @@ header { margin-bottom: 2rem; }
 .eyebrow { color: #a8efc1; font: 700 .78rem system-ui; letter-spacing: .15em; }
 section { margin: 1rem 0; padding: 1.1rem; border: 1px solid #3b3a48; border-radius: 12px; background: #202027; }
 label { display: block; }
-input[type="url"], select { width: 100%; box-sizing: border-box; padding: .5rem; margin-top: .25rem; }
-input, select, button { font: inherit; }
+#link, select { width: 100%; box-sizing: border-box; padding: .5rem; margin-top: .25rem; }
+input, select, textarea, button { font: inherit; }
 input[type="file"] { display: block; max-width: 100%; margin: .4rem auto 0; }
 .drop { border: 2px dashed #646273; padding: .9rem; border-radius: 9px; text-align: center; cursor: pointer; }
 .drop.active { background: #303f38; border-color: #a8efc1; }
-#reference-choice { margin-top: .6rem; }
+#reference-list:empty { display: none; }
 .hint, footer { color: #c2c0ce; font-size: .9rem; }
 .options { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .8rem; }
 .check { margin: 1rem 0; }

@@ -20,10 +20,12 @@ from .personal_edit import (
     DEFAULT_VISION_MODEL,
     FRAME_SHAPES,
     MAX_CLIPS,
+    MAX_REFERENCES,
     VISION_MODELS,
     EditError,
     _validate_duration,
     create_edit,
+    valid_overlay_text,
 )
 from .personal_links import download_reference, tiktok_video_url
 
@@ -53,13 +55,16 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         raise EditError("Invalid upload metadata.") from exc
     required = {
         "lengths",
-        "reference_url",
         "soundtrack",
         "sensitivity",
         "framing",
         "color_match",
     }
     allowed = required | {
+        "reference_url",
+        "reference_urls",
+        "reference_file_count",
+        "recording_overlay",
         "design_match",
         "viewfinder_label",
         "ai_planning",
@@ -74,21 +79,19 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
     _validate_duration(
         options.get("duration_mode", "match"), options.get("duration_seconds")
     )
+    modern = "reference_urls" in options or "reference_file_count" in options
     font = options.get("has_overlay_font", False)
-    if (
-        type(font) is not bool
-        or options.get("frame_shape", "reference") not in FRAME_SHAPES
-    ):
+    options.setdefault("frame_shape", "footage" if modern else "reference")
+    options.setdefault("recording_overlay", modern)
+    options.setdefault("viewfinder_label", "" if modern else "CLIP")
+    if type(font) is not bool or options["frame_shape"] not in FRAME_SHAPES:
         raise EditError("Invalid overlay font or frame shape setting.")
-    label = options.get("viewfinder_label", "CLIP")
     if (
         type(options.get("design_match", True)) is not bool
-        or not isinstance(label, str)
-        or not re.fullmatch(r"[A-Za-z0-9 _-]{1,24}", label)
+        or type(options["recording_overlay"]) is not bool
+        or not valid_overlay_text(options["viewfinder_label"])
     ):
-        raise EditError(
-            "The viewfinder label must be 1 to 24 letters or numbers (spaces, - and _ allowed)."
-        )
+        raise EditError("Use a single overlay text line of up to 48 characters.")
     note = options.get("story_note", "")
     if (
         type(options.get("ai_planning", False)) is not bool
@@ -96,15 +99,38 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         or len(note) > 480
     ):
         raise EditError("Invalid local AI planning settings.")
-    url = options["reference_url"]
-    if url is not None and not isinstance(url, str):
-        raise EditError("Invalid reference link.")
-    if url:
-        options["reference_url"] = tiktok_video_url(url)
+    if modern:
+        urls = options.get("reference_urls", [])
+        file_count = options.get("reference_file_count", 0)
+        if options.pop("reference_url", None) is not None:
+            raise EditError("Supply references in one upload format.")
+        if (
+            not isinstance(urls, list) or type(file_count) is not int
+            or not 0 <= file_count <= MAX_REFERENCES
+            or len(urls) + file_count > MAX_REFERENCES
+            or not all(isinstance(url, str) and 0 < len(url) <= 2048 for url in urls)
+        ):
+            raise EditError(f"Use at most {MAX_REFERENCES} TikTok links or video files total.")
     else:
-        options["reference_url"] = None
+        url = options.pop("reference_url", None)
+        if url is not None and not isinstance(url, str):
+            raise EditError("Invalid reference link.")
+        urls = [url] if url else []
+        file_count = int(not urls)
+    normalized = []
+    for i, url in enumerate(urls):
+        try:
+            link = tiktok_video_url(url)
+        except EditError as exc:
+            raise EditError(f"Reference link {i + 1}: {exc}") from exc
+        if link.rstrip("/") not in {u.rstrip("/") for u in normalized}:
+            normalized.append(link)
+    if not normalized and not file_count:
+        raise EditError("Add at least one TikTok link or reference video file.")
+    options["reference_urls"] = normalized
+    options["reference_file_count"] = file_count
     lengths = options.pop("lengths")
-    offset = (0 if url else 1) + int(font)
+    offset = file_count + int(font)
     if (
         not isinstance(lengths, list)
         or not 1 + offset <= len(lengths) <= MAX_CLIPS + offset
@@ -300,12 +326,23 @@ class EditorHandler(BaseHTTPRequestHandler):
                             b"true",
                         ):
                             raise EditError("Choose a valid TTF or OTF overlay font.")
-                url = options.pop("reference_url")
-                reference = download_reference(url, directory) if url else files.pop(0)
+                urls = options.pop("reference_urls")
+                file_count = options.pop("reference_file_count")
+                references = []
+                for i, url in enumerate(urls):
+                    try:
+                        folder = directory
+                        if len(urls) > 1:
+                            folder = directory / f"reference-link-{i + 1}"
+                            folder.mkdir()
+                        references.append(download_reference(url, folder))
+                    except EditError as exc:
+                        raise EditError(f"Reference link {i + 1}: {exc}") from exc
+                references.extend(files[:file_count])
                 code = secrets.token_hex(16)
                 profile = create_edit(
-                    reference,
-                    files,
+                    references,
+                    files[file_count:],
                     self.server.output / f"{code}.mp4",
                     vision_model=self.server.vision_model,
                     font_path=font,

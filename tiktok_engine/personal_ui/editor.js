@@ -29,36 +29,41 @@ function connectDrop(id, input, add) {
 document.addEventListener("dragover", event => event.preventDefault());
 document.addEventListener("drop", event => event.preventDefault());
 
-connectDrop("reference-drop", "reference", files => {
-  addFiles(references, files, 24);
-  $("reference-select").replaceChildren(...references.map((file, i) => new Option(file.name, i)));
-  $("reference-choice").hidden = references.length === 0;
-  if (references.length) $("link").value = "";
-});
-$("swap-reference").addEventListener("click", () => {
-  references.length = 0;
-  $("link").value = "";
-  $("reference").value = "";
-  $("reference-select").replaceChildren();
-  $("reference-choice").hidden = true;
-  $("overlay-font").value = "";
-  $("link").focus();
-});
-function showFootage() {
-  $("footage-list").replaceChildren(...footage.map((file, i) => {
+function showFiles(listId, files) {
+  $(listId).replaceChildren(...files.map((file, i) => {
     const item = document.createElement("li");
     const remove = document.createElement("button");
     remove.type = "button";
     remove.textContent = "Remove";
     remove.setAttribute("aria-label", "Remove " + file.name);
-    remove.onclick = () => { footage.splice(i, 1); showFootage(); };
+    remove.onclick = () => { files.splice(i, 1); showFiles(listId, files); };
     item.append(document.createTextNode(file.name + " "), remove);
     return item;
   }));
 }
+connectDrop("reference-drop", "reference", files => {
+  addFiles(references, files, 4);
+  showFiles("reference-list", references);
+});
+$("link").addEventListener("drop", event => {
+  const links = (event.dataTransfer.getData("text/uri-list") ||
+    event.dataTransfer.getData("text/plain")).split(/\r?\n/).map(s => s.trim())
+    .filter(s => s && !s.startsWith("#"));
+  if (!links.length) return;
+  event.preventDefault();
+  $("link").value = [$("link").value.trim(), ...links].filter(Boolean).join("\n");
+});
+$("swap-reference").addEventListener("click", () => {
+  references.length = 0;
+  $("link").value = "";
+  $("reference").value = "";
+  showFiles("reference-list", references);
+  $("overlay-font").value = "";
+  $("link").focus();
+});
 connectDrop("footage-drop", "footage", files => {
   addFiles(footage, files, 24);
-  showFootage();
+  showFiles("footage-list", footage);
 });
 
 function showStyle(style) {
@@ -84,7 +89,7 @@ function showStyle(style) {
     const transition = style.transitions[i - 1];
     const entry = transition ? `${names[transition.type] || transition.type}${transition.direction ? " " + transition.direction : ""} (${transition.rendered}), ` : "";
     item.textContent =
-      `${shot.time.toFixed(2)}s: ${entry}clip ${shot.source} at ${shot.source_time.toFixed(2)}s, ` +
+      `${shot.time.toFixed(2)}s: ${entry}reference ${shot.style_reference}, clip ${shot.source} at ${shot.source_time.toFixed(2)}s, ` +
       `${shot.direction.reference_framing} (reference) → ${shot.direction.source_framing} (selected), ${shot.grade}, motion: ${shot.motion}` +
       (shot.selection === "local_vision" ? `. AI pick${shot.selection_reason ? ": " + shot.selection_reason : ""}` : "");
     return item;
@@ -110,13 +115,16 @@ updateDurationInput();
 $("editor").addEventListener("submit", async event => {
   event.preventDefault();
   if ($("render").disabled) return;
-  const url = $("link").value.trim();
-  const reference = references[Number($("reference-select").value)];
-  if ((!url && !reference) || !footage.length) {
+  const urls = [...new Set($("link").value.split(/\s+/).filter(Boolean))];
+  if ((!urls.length && !references.length) || !footage.length) {
     $("status").textContent = "Add a reference and at least one footage clip.";
     return;
   }
-  const files = url ? [...footage] : [reference, ...footage];
+  if (urls.length + references.length > 4) {
+    $("status").textContent = "Use up to four reference links or files total.";
+    return;
+  }
+  const files = [...references, ...footage];
   const font = $("design-match").checked ? $("overlay-font").files[0] : null;
   if (font) {
     if (font.size > 8 * 1024 ** 2) {
@@ -132,7 +140,9 @@ $("editor").addEventListener("submit", async event => {
   }
   const manifest = new TextEncoder().encode(JSON.stringify({
     lengths,
-    reference_url: url || null,
+    reference_urls: urls,
+    reference_file_count: references.length,
+    recording_overlay: true,
     soundtrack: $("soundtrack").value,
     framing: $("framing").value,
     frame_shape: $("frame-shape").value,
@@ -140,7 +150,7 @@ $("editor").addEventListener("submit", async event => {
     sensitivity: Number($("sensitivity").value),
     color_match: $("color-match").checked,
     design_match: $("design-match").checked,
-    viewfinder_label: $("overlay-label").value.trim() || "CLIP",
+    viewfinder_label: $("overlay-label").value.trim(),
     duration_mode: $("duration-mode").value,
     duration_seconds: $("duration-mode").value === "custom" ? $("duration-seconds").valueAsNumber : null,
     ai_planning: $("ai-planning").checked,
@@ -164,9 +174,9 @@ $("editor").addEventListener("submit", async event => {
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "The edit could not be created.");
-    const {duration, reference_duration, cuts, width, height, footage_used} = data.profile;
+    const {duration, reference_duration, reference_count, cuts, width, height, footage_used} = data.profile;
     $("profile").textContent =
-      `${duration.toFixed(1)}s edit / ${reference_duration.toFixed(1)}s reference · ${cuts} timeline cuts · ${width} × ${height} · ${footage_used} footage clips used`;
+      `${duration.toFixed(1)}s edit / ${reference_duration.toFixed(1)}s across ${reference_count} reference${reference_count === 1 ? "" : "s"} · ${cuts} timeline cuts · ${width} × ${height} · ${footage_used} footage clips used`;
     showStyle(data.profile.style);
     $("video").src = data.video;
     $("download").href = data.video;

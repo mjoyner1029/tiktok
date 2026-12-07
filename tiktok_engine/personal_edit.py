@@ -8,15 +8,17 @@ import re
 import shutil
 import subprocess
 import tempfile
+import unicodedata
 import wave
+from collections import Counter
 from dataclasses import dataclass, replace
-from itertools import pairwise
 from pathlib import Path
 
 DEFAULT_VISION_MODEL = "gemma3:4b"
 VISION_MODELS = ("gemma3:4b", "gemma3:12b", "gemma3:27b")
 FPS = 30
 MAX_REFERENCE_SEC = 180
+MAX_REFERENCES = 4
 MAX_OUTPUT_SEC = 180
 AUTO_MAX_SEC = 60
 DURATION_MODES = ("auto", "custom", "match")
@@ -277,7 +279,7 @@ def _target_frames(
 
 
 def _allocate_cadence(
-    reference_lengths: list[int], total: int, count: int
+    reference_lengths: list[int], total: int, count: int, reference_ids: list[int] | None = None
 ) -> tuple[list[int], list[int]]:
     """Sample a shorter style sequence or repeat the rhythm for a longer edit."""
     n = len(reference_lengths)
@@ -287,6 +289,20 @@ def _allocate_cadence(
         indices = [round(i * (n - 1) / max(1, count - 1)) for i in range(count)]
     else:
         indices = [i % n for i in range(count)]
+    if reference_ids and count < n and count >= len(set(reference_ids)):
+        coverage = Counter(reference_ids[i] for i in indices)
+        for missing in sorted(set(reference_ids) - coverage.keys()):
+            # A short edit should still take at least one cue from each ref
+            # if the target provides enough shot slots to do so.
+            _, slot, beat = min(
+                (abs(i - j), slot, j)
+                for j, owner in enumerate(reference_ids) if owner == missing
+                for slot, i in enumerate(indices) if coverage[reference_ids[i]] > 1
+            )
+            coverage[reference_ids[indices[slot]]] -= 1
+            coverage[missing] += 1
+            indices[slot] = beat
+        indices.sort()
     weights = [reference_lengths[i] for i in indices]
     lengths = [0] * count
     active = set(range(count))
@@ -313,7 +329,7 @@ def _allocate_cadence(
     return indices, lengths
 
 
-def _adapt_plan(mode, requested, reference_lengths, capacities, reference_mismatch):
+def _adapt_plan(mode, requested, reference_lengths, capacities, reference_mismatch, reference_ids=None):
     reference_total = sum(reference_lengths)
     target = _target_frames(mode, requested, reference_total, capacities)
     if mode == "match":
@@ -328,7 +344,7 @@ def _adapt_plan(mode, requested, reference_lengths, capacities, reference_mismat
         max_count, max(1, round(target * len(reference_lengths) / reference_total))
     )
     while True:
-        indices, lengths = _allocate_cadence(reference_lengths, target, count)
+        indices, lengths = _allocate_cadence(reference_lengths, target, count, reference_ids)
         try:
             assignments = _allocate(
                 lengths, capacities, [reference_mismatch[i] for i in indices]
@@ -423,8 +439,15 @@ def _shot_audio(media: Media, start: int, frames: int, dest: Path) -> None:
     )
 
 
+def valid_overlay_text(value) -> bool:
+    return (
+        isinstance(value, str) and len(value) <= 48
+        and not any(unicodedata.category(char).startswith("C") or char in "\u2028\u2029" for char in value)
+    )
+
+
 def create_edit(
-    reference: Path,
+    reference: Path | list[Path],
     footage: list[Path],
     output: Path,
     *,
@@ -441,6 +464,7 @@ def create_edit(
     duration_seconds: float | None = None,
     frame_shape: str = "reference",
     font_path: Path | None = None,
+    recording_overlay: bool = False,
 ) -> dict:
     """Analyze the reference style and render an approximation from original footage."""
     if not 1 <= len(footage) <= MAX_CLIPS:
@@ -451,60 +475,53 @@ def create_edit(
         raise EditError("Invalid framing or cut sensitivity.")
     if frame_shape not in FRAME_SHAPES:
         raise EditError("Choose a supported frame shape.")
-    if not re.fullmatch(r"[A-Za-z0-9 _-]{1,24}", viewfinder_label):
-        raise EditError(
-            "Use up to 24 letters, numbers, spaces, hyphens or underscores for the overlay label."
-        )
+    if not valid_overlay_text(viewfinder_label):
+        raise EditError("Use a single overlay text line of up to 48 characters.")
+    viewfinder_label = viewfinder_label.strip()
+    references = [reference] if isinstance(reference, Path) else list(reference)
+    if not 1 <= len(references) <= MAX_REFERENCES:
+        raise EditError(f"Choose 1 to {MAX_REFERENCES} reference videos.")
     if output.suffix.lower() != ".mp4":
         raise EditError("The output filename must end in .mp4.")
-    if output.resolve() in {p.resolve() for p in [reference, *footage]}:
+    if output.resolve() in {p.resolve() for p in [*references, *footage]}:
         raise EditError("The output cannot overwrite an input video.")
     if output.exists():
         raise EditError("The output already exists. Choose a new filename.")
     _validate_duration(duration_mode, duration_seconds)
-    ref = _probe(reference)
-    if ref.duration > MAX_REFERENCE_SEC:
-        raise EditError("Trim the reference to 3 minutes or less.")
+    refs = [_probe(path) for path in references]
+    ref = refs[0]  # A single, explicit source for legacy shape/audio settings.
     if soundtrack == "reference" and not ref.audio:
         raise EditError(
-            "This reference has no soundtrack. Choose original audio or mute."
+            "The first reference has no soundtrack. Choose original audio or mute."
         )
     sources = [_probe(path) for path in footage]
     try:
         from . import personal_direction as direction
         from . import personal_filmcraft as filmcraft
+        from . import personal_references
         from . import personal_style as style
     except ImportError as exc:
         raise EditError(
             "Install requirements-personal.txt to enable the local style analysis."
         ) from exc
-    reference_total = round(ref.duration * FPS)
-    if reference_total < MIN_SHOT_FRAMES:
-        raise EditError("The reference needs at least a quarter second of video.")
-    pixels = style.decode(ref.path, 0, reference_total)
-    if len(pixels) < reference_total - 1:
-        raise EditError(
-            "The reference ended earlier than its stated duration. Try a local MP4 export."
-        )
-    baseline = _reference_shots(ref.duration, _detect_cuts(ref.path, sensitivity))
-    cut_frames = []
-    for length in baseline[:-1]:
-        cut_frames.append((cut_frames[-1] if cut_frames else 0) + length)
-    reference_events = style.analyze_boundaries(pixels, cut_frames)
-    reference_boundaries = [0, *[e.frame for e in reference_events], reference_total]
-    reference_ranges = list(pairwise(reference_boundaries))
-    reference_lengths = [b - a for a, b in reference_ranges]
-    if len(reference_lengths) > MAX_SHOTS:
-        raise EditError(
-            f"Too many detected shots. Keep the reference below {MAX_SHOTS} shots."
-        )
-    if font_path and design_match:
-        style.viewfinder_font(font_path)
-    viewfinder = (
-        style.detect_viewfinder(ref.path, ref.width / ref.height)
-        if design_match
-        else None
-    )
+    analysis = personal_references.analyze(refs, sensitivity, _detect_cuts)
+    pixels = analysis.pixels
+    reference_total = len(pixels)
+    reference_ranges = [beat.span for beat in analysis.beats]
+    reference_lengths = [beat.length for beat in analysis.beats]
+    ref_aspects = [media.width / media.height for media in refs]
+    viewfinder = None
+    typography_reference = None
+    if design_match:
+        if font_path:
+            style.viewfinder_font(font_path)
+        for i, media in enumerate(refs):
+            viewfinder = style.detect_viewfinder(media.path, ref_aspects[i])
+            if viewfinder is not None:
+                typography_reference = i + 1
+                break
+        if recording_overlay and viewfinder is None:
+            viewfinder = style.Viewfinder(0.135, 0.865, 0.12, 0.034, True, True)
     shape_presets = {
         "portrait": (1080, 1920),
         "landscape": (1920, 1080),
@@ -515,8 +532,8 @@ def create_edit(
     else:
         width, height = _dimensions(sources[0] if frame_shape == "footage" else ref)
     reference_cues = [
-        direction.describe(pixels[a:b], ref.width / ref.height)
-        for a, b in reference_ranges
+        direction.describe(pixels[a:b], ref_aspects[beat.reference])
+        for beat, (a, b) in zip(analysis.beats, reference_ranges)
     ]
     reference_visuals = [style.describe(pixels[a:b]) for a, b in reference_ranges]
     source_visuals = [
@@ -539,7 +556,8 @@ def create_edit(
     ]
     capacities = [math.floor(m.duration * FPS + 1e-6) for m in sources]
     total, style_indices, lengths, assignments = _adapt_plan(
-        duration_mode, duration_seconds, reference_lengths, capacities, mismatch
+        duration_mode, duration_seconds, reference_lengths, capacities, mismatch,
+        [beat.reference for beat in analysis.beats],
     )
     style_ranges = [reference_ranges[i] for i in style_indices]
     timeline_cues = [reference_cues[i] for i in style_indices]
@@ -552,49 +570,26 @@ def create_edit(
     frame = 0
     for slot, (style_index, frames) in enumerate(zip(style_indices, lengths)):
         if slot:
-            if style_index:
-                event = reference_events[style_index - 1]
-                if (
-                    style_indices[slot - 1] == style_index - 1
-                    and lengths[slot - 1] == reference_lengths[style_index - 1]
-                    and frames == reference_lengths[style_index]
-                ):
+            previous_index = style_indices[slot - 1]
+            beat = analysis.beats[style_index]
+            previous = analysis.beats[previous_index]
+            event = beat.incoming
+            if event is None or beat.reference != previous.reference:
+                events.append(style.Transition(frame, "hard_cut"))
+            else:
+                prior = lengths[slot - 1] / previous.length
+                current = frames / beat.length
+                if previous_index == style_index - 1 and prior == current == 1:
                     events.append(replace(event, frame=frame))
                 else:
-                    prior = (
-                        lengths[slot - 1] / reference_lengths[max(0, style_index - 1)]
-                    )
-                    current = frames / reference_lengths[style_index]
-                    events.append(
-                        replace(
-                            event,
-                            frame=frame,
-                            before=(
-                                max(1, min(11, round(event.before * prior)))
-                                if event.before
-                                else 0
-                            ),
-                            after=(
-                                max(1, min(12, round(event.after * current)))
-                                if event.after
-                                else 0
-                            ),
-                        )
-                    )
-            else:
-                events.append(style.Transition(frame, "hard_cut"))
+                    events.append(replace(
+                        event, frame=frame,
+                        before=max(1, min(11, round(event.before * prior))) if event.before else 0,
+                        after=max(1, min(12, round(event.after * current))) if event.after else 0,
+                    ))
         frame += frames
     windows = style.ranges(events, total)
-    source_flashes = style.find_flash_pulses(pixels)
-    # Transition flashes already occupy these windows. Standalone pulses keep
-    # their own frame position and do not turn into additional cuts.
-    for event in reference_events:
-        if event.kind == "white_flash":
-            source_flashes = {
-                i: strength
-                for i, strength in source_flashes.items()
-                if not event.frame - event.before <= i < event.frame + event.after
-            }
+    source_flashes = analysis.flashes
     planning = {
         "status": "off", "model": None, "selected_shots": 0, "changed_shots": 0, "note": ""
     }
@@ -612,6 +607,7 @@ def create_edit(
             capacities,
             story_note.strip()[:480],
             vision_model,
+            reference_aspects=[ref_aspects[analysis.beats[i].reference] for i in style_indices],
         )
         changed_shots = sum(a != b for a, b in zip(plan.assignments, assignments))
         assignments = plan.assignments
@@ -706,6 +702,7 @@ def create_edit(
                     "time": round(ref_t / FPS, 3),
                     "duration": round(duration, 3),
                     "source": source + 1,
+                    "style_reference": analysis.beats[style_indices[i]].reference + 1,
                     "source_time": round(start / FPS, 3),
                     "direction": {
                         "reference_framing": reference_cue.role,
@@ -812,7 +809,8 @@ def create_edit(
         if viewfinder:
             overlay = work / "viewfinder.png"
             typeface = style.render_viewfinder(
-                viewfinder, viewfinder_label.upper(), width, height, overlay, font_path
+                viewfinder, viewfinder_label if recording_overlay else viewfinder_label.upper(),
+                width, height, overlay, font_path, recording=recording_overlay
             )
             args += ["-protocol_whitelist", "file", "-f", "image2", "-i", str(overlay)]
             audio_index = 2
@@ -898,11 +896,30 @@ def create_edit(
             raise EditError(
                 "The output already exists. Choose a new filename."
             ) from exc
+    typography_match = None
+    if typeface:
+        typography_match = (
+            "supplied font" if font_path else
+            "visual approximation" if typography_reference else
+            "default recording font"
+        )
+    title = viewfinder_label if recording_overlay else viewfinder_label.upper()
+    used_references = [analysis.beats[j].reference for j in style_indices]
     return {
         "duration": total / FPS,
         "duration_mode": duration_mode,
         "reference_duration": reference_total / FPS,
-        "reference_cuts": len(reference_events),
+        "reference_cuts": sum(analysis.reference_cuts),
+        "reference_count": len(refs),
+        "references": [
+            {
+                "number": i + 1,
+                "duration": round(media.duration, 3),
+                "detected_cuts": analysis.reference_cuts[i],
+                "used_shots": used_references.count(i),
+            }
+            for i, media in enumerate(refs)
+        ],
         "width": width,
         "height": height,
         "frame_shape": frame_shape,
@@ -916,15 +933,15 @@ def create_edit(
             "flash_times": flash_times,
             "viewfinder": {
                 "rendered": viewfinder is not None,
-                "label": viewfinder_label.upper() if viewfinder else None,
+                "label": (title or None) if viewfinder else None,
+                "recording_marks": recording_overlay and viewfinder is not None,
+                "typography_reference": typography_reference,
                 "font": typeface,
-                "font_match": (
-                    ("supplied font" if font_path else "visual approximation")
-                    if typeface
-                    else None
-                ),
+                "font_match": typography_match,
                 "status": (
-                    "Rebuilt paired viewfinder labels"
+                    "Recording overlay applied"
+                    if viewfinder and recording_overlay
+                    else "Rebuilt paired viewfinder labels"
                     if viewfinder
                     else (
                         "No supported viewfinder layout was detected"

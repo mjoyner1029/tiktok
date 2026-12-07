@@ -13,22 +13,20 @@
   <header>
     <p class="eyebrow">PRIVATE VIDEO EDITOR</p>
     <h1>Reference Cut</h1>
-    <p>Analyze a reference and apply its editing cues to your footage.</p>
+    <p>Apply one or more references’ editing cues to your footage.</p>
   </header>
   <form id="editor">
     <section>
-      <h2>1. Pick the reference</h2>
-      <label for="link">TikTok video or share link</label>
-      <input id="link" type="url" placeholder="https://www.tiktok.com/t/…" autocomplete="off">
-      <p class="hint">Or drop reference video files below. Each edit analyzes the one you choose.</p>
+      <h2>1. Add style references</h2>
+      <label for="link">TikTok video or share links</label>
+      <textarea id="link" rows="3" placeholder="https://www.tiktok.com/t/…" autocomplete="off" spellcheck="false"></textarea>
+      <p class="hint">Paste or drop one link per line. Use up to four links and local videos total. When you add more than one, the editor blends their editing cues into one export.</p>
       <label class="drop" id="reference-drop">
         Drop reference videos here or click to browse
         <input type="file" accept="video/*,.mkv,.mov,.mp4,.webm,.avi,.mxf" id="reference" multiple>
       </label>
-      <button type="button" id="swap-reference">Replace reference (keep my clips)</button>
-      <label id="reference-choice" hidden>Reference to match
-        <select id="reference-select"></select>
-      </label>
+      <ul id="reference-list" aria-label="Reference files in this edit"></ul>
+      <button type="button" id="swap-reference">Replace references (keep my clips)</button>
     </section>
     <section>
       <h2>2. Add your footage</h2>
@@ -46,7 +44,7 @@
           <select id="duration-mode">
             <option value="auto">Automatic from my footage</option>
             <option value="custom">Set a custom length</option>
-            <option value="match">Match the reference length</option>
+            <option value="match">Match total reference length</option>
           </select>
         </label>
         <label id="duration-entry" hidden>Target seconds
@@ -56,21 +54,21 @@
           <select id="soundtrack">
             <option value="original">Keep my footage audio</option>
             <option value="silent">Mute</option>
-            <option value="reference">Use reference audio (if you have rights)</option>
+            <option value="reference">Use first reference audio (if you have rights)</option>
           </select>
         </label>
         <label>Frame shape
           <select id="frame-shape">
-            <option value="footage">Use my first clip’s shape</option>
+            <option value="footage">Keep my footage’s shape (first clip)</option>
             <option value="portrait">Vertical (9:16)</option>
             <option value="landscape">Horizontal (16:9)</option>
             <option value="square">Square (1:1)</option>
-            <option value="reference">Match the reference shape</option>
+            <option value="reference">Match first reference shape</option>
           </select>
         </label>
         <label>Framing
           <select id="framing">
-            <option value="fill">Fill reference frame</option>
+            <option value="fill">Fill output frame</option>
             <option value="fit">Fit entire footage frame</option>
           </select>
         </label>
@@ -83,14 +81,14 @@
         </label>
       </div>
       <label class="check"><input type="checkbox" id="color-match" checked> Match shadows, highlights, and color</label>
-      <label class="check"><input type="checkbox" id="design-match" checked> Rebuild a detected viewfinder overlay</label>
-      <label class="check">Custom overlay label
-        <input id="overlay-label" type="text" value="CLIP" maxlength="24" pattern="[A-Za-z0-9 _\-]{1,24}">
+      <label class="check"><input type="checkbox" id="design-match" checked> Add recording overlay (REC, red dot, and ++ marks)</label>
+      <label class="check">Custom overlay text (optional)
+        <input id="overlay-label" type="text" maxlength="48" placeholder="Leave blank for recording marks only">
       </label>
       <label class="check">Overlay font file (optional)
         <input id="overlay-font" type="file" accept=".ttf,.otf,font/ttf,font/otf">
       </label>
-      <p class="hint">Otherwise, the editor approximates the reference’s lettering. Supply the original font if you know it.</p>
+      <p class="hint">The editor approximates recognizable reference lettering or uses its default font. Upload a TTF or OTF for an exact known font.</p>
       <label class="check"><input type="checkbox" id="ai-planning"> Use local AI to choose moments</label>
       <p class="hint">Optional. Requires Ollama and an installed vision model. If unavailable, the editor uses rules and tells you.</p>
       <label class="check" id="story-note-wrap" hidden>Story or moments to prioritize (optional)

@@ -233,7 +233,7 @@ def _reference_board(pixels, style_ranges, slots, aspect):
         _text(board, f"R{slot + 1}", row, col, w, h)
         for side, fraction in enumerate((0.25, 0.75)):
             frame = min(len(pixels) - 1, a + round(max(0, b - a - 1) * fraction))
-            _tile(board, pixels[frame], row, col * 2 + side, w // 2, h, aspect)
+            _tile(board, pixels[frame], row, col * 2 + side, w // 2, h, aspect[slot] if isinstance(aspect, list) else aspect)
     return board
 
 
@@ -358,6 +358,7 @@ def make_plan(
     model: str,
     *,
     factory: Callable[[str], Ollama] = Ollama,
+    reference_aspects: list[float] | None = None,
 ) -> Plan:
     assignments = baseline.copy()
     reasons: dict[int, str] = {}
@@ -431,7 +432,7 @@ def make_plan(
             )
             reply = planner.choose(
                 prompt,
-                _reference_board(pixels, style_ranges, slots, ref.width / ref.height),
+                _reference_board(pixels, style_ranges, slots, reference_aspects or ref.width / ref.height),
                 _candidate_board(pool, thumbnails, sources),
                 [i + 1 for i in slots],
                 list(range(1, len(pool) + 1)),

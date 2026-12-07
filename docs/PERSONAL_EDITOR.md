@@ -1,7 +1,7 @@
 # Reference Cut: the personal editor
 
-Feed it a public TikTok link or a local reference video, then drop in your
-original clips. The reference is a template, not a source of output footage.
+Feed it one or more public TikTok links or local reference videos, then drop in your
+original clips. References are style templates, not a source of output footage.
 
 ## Run it on your Mac
 
@@ -23,35 +23,37 @@ port is busy.
 
 ## Make a video
 
-1. Paste a public TikTok share link (including `tiktok.com/t/…`, `vm.tiktok.com/…`
-   and `vt.tiktok.com/…`) or a direct TikTok video URL. Or drop in one or more
-   reference files and select the one you want to match. If a pasted link can't
-   be fetched, clear it and use a local copy you have permission to use. The
-   editor doesn't use TikTok credentials, bypass a restriction, or post back.
-2. Drop in the clips you shot. Use 1–24 clips; plan to supply more footage than
-   the reference's length, including continuous clips that are at least as long
-   as its longest shot. The combined upload is capped at 4 GiB, the reference
-   at 3 minutes, and each source clip at 30 minutes. Common phone MP4/MOV and
-   WebM files are supported.
-3. Keep your footage’s frame shape or choose **Vertical (9:16)**, **Horizontal**,
-   **Square**, or **Match the reference shape**. Frame shape is independent of
-   the style source. Keep your clip audio, mute it, or opt into the reference soundtrack if you
-   have the rights. Choose **Fill** for a center-cropped edit or **Fit** to keep
-   the full source frame. Then click **Create edit**.
-4. Preview and download the MP4 or find the rendered file in
-   `~/Personal Video Edits`. On a reference with few detected cuts, try **More
-   cuts**; on fast movement or flashes that produce false cuts, try **Fewer cuts**.
+1. Paste public TikTok video or share links, one per line, or drop in local
+   reference videos. You can mix up to four links and files, with three minutes
+   of reference footage total. If a link can't be fetched, remove it and use a
+   local copy you have permission to use. No TikTok credentials are needed and
+   nothing is posted.
+2. Add 1–24 original footage clips. By default the first clip sets export
+   orientation and proportions: vertical footage stays vertical even with a
+   landscape reference. If mixing orientations, put your preferred shape first
+   or pick a specific export shape. **Fill** lets the editor reframe to fill
+   the output; **Fit** keeps the full input frame. The upload is capped at 4 GiB.
+3. Enter optional custom overlay text. The recording overlay is on by default
+   and always shows **REC**, a red dot, and two pairs of plus marks, even when
+   the title is blank. Type your title without decoration. Recognizable
+   lettering from the first matching reference guides the overlay, or the
+   editor uses its bundled recording font. Upload the original TTF or OTF if
+   you know the exact font. An exact visual font match isn't guaranteed.
+4. Click **Create edit**. Preview and download one MP4 or find it in
+   `~/Personal Video Edits`. The editor alternates short runs of editing cues
+   from the references, preserving their recognizable shot framing, transitions,
+   and grading where possible. It uses clean cuts when switching references.
+   The style report lists the reference that guided each output shot.
 
-To try a different style, click **Replace reference (keep my clips)** and
-paste a different TikTok link or select a different file. You can keep the same
-source clips and settings, except the old font override is cleared. Each render reanalyzes the currently selected
-reference; no earlier fingerprint or lettering is reused.
+Click **Replace references (keep my clips)** to reset the links, reference files,
+and old font override without losing your footage or custom overlay text. Each
+render analyzes the newly supplied references.
 
 ## Choose the length independently
 
 The browser starts in **Automatic from my footage**: it aims for about
 two-thirds of your usable footage, up to one minute. Choose **Set a custom
-length** for any length from 0.25 to 180 seconds, or **Match the reference
+length** for any length from 0.25 to 180 seconds, or **Match total reference
 length** if timing the output to the original matters. The editor does not
 repeat footage to reach a target. If your clips cannot cover a custom length,
 it asks for more footage or a shorter target.
@@ -59,9 +61,9 @@ it asks for more footage or a shorter target.
 Shorter edits sample the reference's shot rhythm; longer edits reuse its
 rhythm as a pattern on fresh source segments, not by looping the reference.
 The reference's look, framing, and supported transitions are still applied.
-If you select **Use reference audio**, the soundtrack stays at its original
+If you select **Use first reference audio**, the soundtrack stays at its original
 speed. Shorter edits trim it, and longer edits have silence after it ends.
-Use **Match the reference length** to preserve the original soundtrack timing.
+Only the first reference supplies audio; other references contribute visual style only.
 
 ## Optional: local AI shot selection
 
@@ -122,12 +124,10 @@ Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
   applies inferred pan/zoom when the reference shows coherent frame movement.
   **Fit** preserves the entire frame and disables added pan/zoom. Rules-only mode doesn't infer subjects or story. Optional local AI uses
   visual cues to order the available footage.
-- **Graphics:** Detects one supported layout: persistent paired viewfinder
-  labels across changing shots. It measures how wide and heavy the lettering looks,
-  then approximates it with bundled Archivo Black. Supply your own TTF or OTF in
-  **Overlay font file** if you have the original face. It rebuilds the HUD using original graphic
-  elements, generic `REC` and your own label instead of copying the reference's
-  pixels or wording. Leave the label as `CLIP` or change it before rendering.
+- **Graphics:** Rebuilds a recording overlay with a red dot beside REC, two
+  pairs of plus marks, and an optional title. It uses the first detected paired
+  layout for placement and typographic cues, or a default layout if none is
+  detected. It does not copy overlay pixels or captions from the references.
 - **Timing and audio:** Uses the reference cut rhythm at 30 fps and renders
   effects inside the timeline without reducing its length. You can opt into
   the reference soundtrack; otherwise its music and effects aren't copied.

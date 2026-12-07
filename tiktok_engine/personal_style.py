@@ -715,8 +715,13 @@ def render_viewfinder(
     height: int,
     path: Path,
     custom_font: Path | None = None,
+    *,
+    recording: bool = False,
 ) -> str:
     """Rebuild the label geometry and silhouette with freshly rendered type."""
+    if recording:
+        return _render_recording_overlay(layout, label, width, height, path, custom_font)
+
     from PIL import Image, ImageDraw
 
     font = viewfinder_font(custom_font)
@@ -737,6 +742,8 @@ def render_viewfinder(
     )
     cy = round(layout.y * height)
     for value, x, right in [("REC", layout.left, False), (label, layout.right, True)]:
+        if not value:
+            continue
         box = font.getbbox(value)
         mask = Image.new("L", (max(1, box[2] - box[0]), max(1, box[3] - box[1])))
         ImageDraw.Draw(mask).text((-box[0], -box[1]), value, font=font, fill=255)
@@ -800,3 +807,70 @@ def render_viewfinder(
     if not cv2.imwrite(str(path), overlay):
         raise EditError("Could not save the synthesized viewfinder overlay.")
     return font_name
+
+
+def _render_recording_overlay(layout, label, width, height, path, custom_font):
+    """Draw constant recording marks; only the custom title is optional."""
+    from PIL import Image, ImageDraw
+
+    font = viewfinder_font(custom_font)
+    original_size = (width, height)
+    if min(width, height) < 64:
+        scale = 64 / min(width, height)
+        width, height = round(width * scale), round(height * scale)
+    overlay = np.zeros((height, width, 4), np.uint8)
+    light = (250, 250, 250, 245)
+    ratio = min(5.0, max(1.4, layout.left_width * layout.reference_aspect / max(0.008, layout.height)))
+    cap = max(5, min(round(height * layout.height), round(width * 0.07)))
+    cy = min(height - cap, max(cap, round(layout.y * height)))
+    arm = max(1, round(cap * 0.20))
+    gap = max(arm * 2 + 1, round(width * 0.016))
+    margin = max(arm + 1, round(width * 0.04))
+    # Keep the marks and dot inside the visible area even on a narrow export.
+    left = max(margin + 2 * gap, round(layout.left * width))
+    left = min(left, round(width * 0.32))
+    right = min(width - margin - 2 * gap, round(layout.right * width))
+    right = max(right, round(width * 0.68))
+
+    def draw_text(value, x, max_width, *, align_right=False, wanted_ratio=None):
+        box = font.getbbox(value)
+        if box[2] <= box[0] or box[3] <= box[1]:
+            return 0
+        mask = Image.new("L", (box[2] - box[0], box[3] - box[1]))
+        ImageDraw.Draw(mask).text((-box[0], -box[1]), value, font=font, fill=255)
+        mask = np.asarray(mask)
+        if not custom_font:
+            ink_delta = layout.ink_weight - float(np.mean(mask > 127))
+            amount = min(3, max(0, round(abs(ink_delta) * mask.shape[0] / 5)))
+            if amount:
+                kernel = np.ones((2 * amount + 1, 2 * amount + 1), np.uint8)
+                mask = (cv2.dilate if ink_delta > 0 else cv2.erode)(mask, kernel)
+        desired = wanted_ratio or mask.shape[1] / mask.shape[0]
+        text_height = min(cap, max(2, int(max_width / desired)))
+        tw = max(1, min(max_width, round(text_height * desired)))
+        alpha = cv2.resize(mask, (tw, text_height), interpolation=cv2.INTER_AREA)
+        lx = x - tw if align_right else x
+        ty = cy - text_height // 2
+        overlay[ty : ty + text_height, lx : lx + tw, :3] = light[:3]
+        overlay[ty : ty + text_height, lx : lx + tw, 3] = (
+            alpha.astype(np.uint16) * light[3] // 255
+        ).astype(np.uint8)
+        return tw
+
+    rec_width = draw_text("REC", left, max(1, round(width * 0.23)), wanted_ratio=ratio if not custom_font else None)
+    radius = max(2, round(cap * 0.26))
+    dot = left + rec_width + radius + gap // 2
+    cv2.circle(overlay, (dot, cy), radius, (45, 45, 245, 255), -1, cv2.LINE_AA)
+    if label.strip():
+        room = right - max(dot + radius + gap, round(width * 0.46))
+        if room > 1:
+            draw_text(label, right, room, align_right=True)
+    weight = max(1, round(cap * 0.09))
+    for x in (left - 2 * gap, left - gap, right + gap, right + 2 * gap):
+        cv2.line(overlay, (x - arm, cy), (x + arm, cy), light, weight, cv2.LINE_AA)
+        cv2.line(overlay, (x, cy - arm), (x, cy + arm), light, weight, cv2.LINE_AA)
+    if (width, height) != original_size:
+        overlay = cv2.resize(overlay, original_size, interpolation=cv2.INTER_AREA)
+    if not cv2.imwrite(str(path), overlay):
+        raise EditError("Could not save the recording overlay.")
+    return " ".join(font.getname())
