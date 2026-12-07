@@ -262,3 +262,8 @@ audio so speech and music stay in sync. It reports every applied time map.
 
 This is a targeted FilmCraft port, not its complete editor. It does not
 infer a motion effect for every hard cut or recover the original project.
+
+The [process-reference and hand-cut calibration](calibration/PROCESS_NOTES.md)
+documents the layered Resolve examples, a reproducible 8-second control
+edit, and an opt-in moving-panel test. The default automated planner has
+not been switched to the unproven continuity prototype.
