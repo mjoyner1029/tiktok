@@ -117,8 +117,8 @@ Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
   only if the measured color match improves and reduces the cast on pixels
   likely to be skin tones. It approximates an SDR look, not an original
   grading preset or an exact LUT.
-- **Framing and movement:** Uses visual activity and texture to rank source
-  clips. **Fill** adjusts crop placement with a visual saliency cue and
+- **Framing and movement:** Looks for similar shot scale and movement across the
+  sequence, using different moments within each source clip. **Fill** adjusts crop placement with a visual saliency cue and
   applies inferred pan/zoom when the reference shows coherent frame movement.
   **Fit** preserves the entire frame and disables added pan/zoom. Rules-only mode doesn't infer subjects or story. Optional local AI uses
   visual cues to order the available footage.
@@ -167,3 +167,22 @@ depends on the link and its availability when you run it.
 is distributed under the [SIL Open Font License](../tiktok_engine/personal_assets/ArchivoBlack-OFL.txt).
 The built-in match is a visual approximation. The editor does not identify
 an exact original font from flattened video or redraw arbitrary captions.
+
+
+### How shot selection follows the reference
+
+Reference Cut now looks for a sequence of similar compositions rather than just
+matching the number of cuts. A reference may move from a wide frame to a compact
+detail, hold on a calmer shot, then cut into stronger motion. The editor samples
+different moments within each source clip and scores a candidate using estimated
+shot scale, movement, composition, and light. It also compares the change in
+shot scale and activity across each cut with the reference. It fills the planned
+timeline without using the same source frames twice. With crop-to-fill, framing
+uses salient content or a reliably detected face to guide crop placement.
+
+The export report shows reference and selected framing estimates, plus the number
+of assignments changed from the initial timing plan. These are visual estimates,
+not labels for actions, emotions, or objects. Optional local AI may interpret
+subjects and actions from sampled stills, but neither method can supply a missing
+angle or reliably reverse-engineer the reference director's intent. Give the
+editor wide, medium, and close coverage if the look depends on all three.

@@ -77,15 +77,15 @@ function showStyle(style) {
     (style.viewfinder.font ? ` Font: ${style.viewfinder.font} (${style.viewfinder.font_match}).` : "");
   const plan = style.planning;
   $("planning-summary").textContent = plan.status === "off"
-    ? "Shot selection: rules only. Local AI was off."
-    : `Local AI selected ${plan.selected_shots} of ${style.shots.length} shots (${plan.model}). ${plan.note}`;
+    ? `${style.direction.changed_from_cadence_plan} shot choices changed after matching reference framing and movement. Local AI was off.`
+    : `Local AI changed ${plan.changed_shots} of ${style.shots.length} shot choices (${plan.model}). ${plan.note}`;
   $("shots").replaceChildren(...style.shots.map((shot, i) => {
     const item = document.createElement("li");
     const transition = style.transitions[i - 1];
     const entry = transition ? `${names[transition.type] || transition.type}${transition.direction ? " " + transition.direction : ""} (${transition.rendered}), ` : "";
     item.textContent =
       `${shot.time.toFixed(2)}s: ${entry}clip ${shot.source} at ${shot.source_time.toFixed(2)}s, ` +
-      `${shot.grade}, motion: ${shot.motion}` +
+      `${shot.direction.reference_framing} (reference) → ${shot.direction.source_framing} (selected), ${shot.grade}, motion: ${shot.motion}` +
       (shot.selection === "local_vision" ? `. AI pick${shot.selection_reason ? ": " + shot.selection_reason : ""}` : "");
     return item;
   }));

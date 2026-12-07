@@ -28,6 +28,10 @@ The numbered REFERENCE rows are consecutive timeline beats. Their timings are lo
 The numbered SOURCE cards show actual available footage at candidate starting moments.
 For each reference row, choose a source candidate that serves a similar visual storytelling
 function (establishing, action, detail, reaction, reveal), subject/framing and continuity.
+Preserve the progression across cuts: for example, a place-setting wide shot followed by a
+tighter detail, or a subject in motion followed by a reaction to it. Prefer continuity of
+the available people, places and actions when supported by the images. A matching hue
+or an equally busy frame is not enough if it serves a different visual purpose.
 Aim for a meaningful sequence, not visual noise or a random montage. Follow actual evidence;
 don't claim to hear audio or infer speech. Some source material may have no good counterpart.
 Use a candidate only if its available length is at least the reference row's locked duration.

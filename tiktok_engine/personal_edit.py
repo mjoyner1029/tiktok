@@ -356,7 +356,6 @@ def _video_filter(
     height: int,
     frames: int,
     framing: str,
-    punch_in: bool = False,
     grade: str = "",
     motion: str = "",
     crop: tuple[float, float] = (0.5, 0.5),
@@ -378,10 +377,6 @@ def _video_filter(
         framing_filter,
         f"fps={FPS}:start_time=0:round=near",
     ]
-    if punch_in:
-        filters.extend(
-            ["scale=ceil(iw*1.08/2)*2:ceil(ih*1.08/2)*2", f"crop={width}:{height}"]
-        )
     if motion:
         filters.extend(["setsar=1", motion])
     if grade:
@@ -476,6 +471,7 @@ def create_edit(
         )
     sources = [_probe(path) for path in footage]
     try:
+        from . import personal_direction as direction
         from . import personal_filmcraft as filmcraft
         from . import personal_style as style
     except ImportError as exc:
@@ -518,6 +514,10 @@ def create_edit(
         width, height = shape_presets[frame_shape]
     else:
         width, height = _dimensions(sources[0] if frame_shape == "footage" else ref)
+    reference_cues = [
+        direction.describe(pixels[a:b], ref.width / ref.height)
+        for a, b in reference_ranges
+    ]
     reference_visuals = [style.describe(pixels[a:b]) for a, b in reference_ranges]
     source_visuals = [
         style.describe(
@@ -542,6 +542,12 @@ def create_edit(
         duration_mode, duration_seconds, reference_lengths, capacities, mismatch
     )
     style_ranges = [reference_ranges[i] for i in style_indices]
+    timeline_cues = [reference_cues[i] for i in style_indices]
+    baseline_assignments = assignments
+    assignments = direction.choose_shots(
+        timeline_cues, sources, capacities, lengths, baseline_assignments
+    )
+    direction_changes = sum(a != b for a, b in zip(assignments, baseline_assignments))
     events = []
     frame = 0
     for slot, (style_index, frames) in enumerate(zip(style_indices, lengths)):
@@ -589,7 +595,9 @@ def create_edit(
                 for i, strength in source_flashes.items()
                 if not event.frame - event.before <= i < event.frame + event.after
             }
-    planning = {"status": "off", "model": None, "selected_shots": 0, "note": ""}
+    planning = {
+        "status": "off", "model": None, "selected_shots": 0, "changed_shots": 0, "note": ""
+    }
     ai_reasons = {}
     if ai_planning:
         from .personal_vision import make_plan
@@ -605,6 +613,7 @@ def create_edit(
             story_note.strip()[:480],
             vision_model,
         )
+        changed_shots = sum(a != b for a, b in zip(plan.assignments, assignments))
         assignments = plan.assignments
         ai_reasons = plan.reasons
         planning = {
@@ -615,6 +624,7 @@ def create_edit(
             ),
             "model": plan.model,
             "selected_shots": len(ai_reasons),
+            "changed_shots": changed_shots,
             "note": plan.issue,
         }
     shot_report = []
@@ -626,7 +636,6 @@ def create_edit(
         chunks: list[str] = []
         audio_chunks: list[Path] = []
         ref_t = 0
-        previous_punch = False
         for i, ((source, start), frames) in enumerate(zip(assignments, lengths)):
             m = sources[source]
             duration = frames / FPS
@@ -666,15 +675,11 @@ def create_edit(
                 if framing == "fill"
                 else ""
             )
-            src_visual = style.describe(source_pixels)
-            target_visual = reference_visuals[style_indices[i]]
-            dx = min(
-                0.14, max(-0.14, src_visual.saliency[0] - target_visual.saliency[0])
+            shot_cue = direction.describe(source_pixels, m.width / m.height)
+            reference_cue = timeline_cues[i]
+            crop = direction.crop_anchor(
+                reference_cue, shot_cue, m.width / m.height, width / height
             )
-            dy = min(
-                0.14, max(-0.14, src_visual.saliency[1] - target_visual.saliency[1])
-            )
-            crop = (0.5 + dx, 0.5 + dy)
             computed_grade = (
                 filmcraft.estimate_grade(ref_pixels, source_pixels)
                 if color_match
@@ -685,22 +690,12 @@ def create_edit(
                 lut = work / f"grade-{i:03}.cube"
                 filmcraft.write_grade_lut(computed_grade, lut)
                 grade = f"lut3d=file={lut.name}:interp=tetrahedral"
-            contiguous = (
-                i > 0
-                and assignments[i - 1][0] == source
-                and start - assignments[i - 1][1] - lengths[i - 1] < 5
-            )
-            punch_in = (
-                contiguous and framing == "fill" and not previous_punch and not motion
-            )
-            previous_punch = punch_in
             vf = _video_filter(
                 m,
                 width,
                 height,
                 frames,
                 framing,
-                punch_in,
                 grade,
                 motion,
                 crop,
@@ -712,6 +707,15 @@ def create_edit(
                     "duration": round(duration, 3),
                     "source": source + 1,
                     "source_time": round(start / FPS, 3),
+                    "direction": {
+                        "reference_framing": reference_cue.role,
+                        "source_framing": shot_cue.role,
+                        "reference_scale": round(reference_cue.scale, 2),
+                        "source_scale": round(shot_cue.scale, 2),
+                        "reference_motion": list(
+                            round(v, 3) for v in (wanted_motion.zoom, wanted_motion.x, wanted_motion.y)
+                        ),
+                    },
                     "selection": "local_vision" if i in ai_reasons else "rules",
                     "selection_reason": ai_reasons.get(i, ""),
                     "grade": (
@@ -726,7 +730,7 @@ def create_edit(
                             else "Zoom" if correction.zoom else "Pan"
                         )
                         if motion
-                        else "Punch-in fallback" if punch_in else "None applied"
+                        else "None applied"
                     ),
                     "crop": (
                         [round(value, 3) for value in crop]
@@ -908,6 +912,7 @@ def create_edit(
         "style": {
             "shots": shot_report,
             "planning": planning,
+            "direction": {"changed_from_cadence_plan": direction_changes},
             "flash_times": flash_times,
             "viewfinder": {
                 "rendered": viewfinder is not None,
