@@ -132,6 +132,11 @@ Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
   for the Oklab conversion and skin-tone guard. The editor compares a
   monotonic tone curve, split-tone bias, and saturation against non-flash
   reference frames, using the actual visible source crop as the sample.
+  Both the original linear curve and an adapted HyperFrames shape-preserving
+  cubic curve are evaluated; the lower-error candidate wins under the skin-hue
+  guard. Stable reference frames are preferred over transition/flash frames.
+  The report includes the fitted curve type and sampled before/after error,
+  which are diagnostic values, not evidence of exact matching.
   It grades the shot only if the measured color match improves. It approximates an SDR look, not an original
   grading preset or an exact LUT. Tagged HDR10/PQ and HLG inputs are converted
   to Rec.709 SDR before analysis and export. HDR needs an FFmpeg build with

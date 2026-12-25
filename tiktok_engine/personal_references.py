@@ -126,7 +126,10 @@ def analyze(
             )
             baseline = _reference_shots(ref.duration, raw_cuts)
             pixels = _crop_pixels(pixels, area)
-            events = style.analyze_boundaries(pixels, list(accumulate(baseline[:-1])))
+            aspect = ref.width / ref.height
+            if area:
+                aspect *= (area[2]-area[0]) / (area[3]-area[1])
+            events = style.analyze_boundaries(pixels, list(accumulate(baseline[:-1])), aspect=aspect)
             tuned = []
             for event in events:
                 if event.kind == "white_flash":

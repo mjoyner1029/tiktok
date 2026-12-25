@@ -71,6 +71,7 @@ function showStyle(style) {
     hard_cut: "Hard cut",
     dissolve: "Dissolve",
     directional_wipe: "Directional wipe",
+    radial_iris: "Radial iris",
     white_flash: "White flash",
     dip_to_black: "Dip to black",
     whip_blur: "Directional whip",
@@ -101,7 +102,7 @@ function showStyle(style) {
     const entry = transition ? `${names[transition.type] || transition.type}${transition.direction ? " " + transition.direction : ""} (${transition.rendered}${transition.moving_inputs ? ", both clips moving" : ""}), ` : "";
     item.textContent =
       `${shot.time.toFixed(2)}s: ${entry}reference ${shot.style_reference} at ${shot.reference_time.toFixed(2)}s, clip ${shot.source} at ${shot.source_time.toFixed(2)}s, ` +
-      `${shot.direction.reference_framing} (reference) → ${shot.direction.source_framing} (selected), ${shot.grade}, motion: ${shot.motion}${shot.timing_keyframes.length ? ", keyframed speed" : ""}` +
+      `${shot.direction.reference_framing} (reference) → ${shot.direction.source_framing} (selected), ${shot.grade}${shot.grade_curve === "hyperframes_cubic" ? " (smooth cubic curve)" : ""}, motion: ${shot.motion}${shot.timing_keyframes.length ? ", keyframed speed" : ""}` +
       (shot.direction.possible_cut_inside_source ? ". Source may already contain a cut" : "") +
       (shot.selection === "local_vision" ? `. AI pick${shot.selection_reason ? ": " + shot.selection_reason : ""}` : "");
     return item;

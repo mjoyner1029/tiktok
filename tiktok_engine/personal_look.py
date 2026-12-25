@@ -5,6 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import personal_filmcraft as film
+from .personal_hyperframes import compile_curve
 
 _P = (5, 20, 50, 80, 95)
 
@@ -17,6 +18,7 @@ class Look:
     saturation: np.ndarray
     before: float
     after: float
+    curve: str = "linear"
 
 
 def visible_pixels(pixels, source_aspect, output_aspect, anchor):
@@ -26,6 +28,17 @@ def visible_pixels(pixels, source_aspect, output_aspect, anchor):
     ch = max(8, min(h, round(h * min(1.0, source_aspect/output_aspect))))
     x, y = round((w-cw) * anchor[0]), round((h-ch) * anchor[1])
     return pixels[:, y:y+ch, x:x+cw]
+
+
+def stable_reference_pixels(pixels, start, stop, flashes, incoming=0, outgoing=0):
+    """Exclude transient edit boundaries from the underlying persistent look.
+
+    If a very short beat has insufficient stable frames, fall back to the
+    existing non-flash frames rather than estimating a grade from nothing.
+    """
+    quiet = [i for i in range(start, stop) if i not in flashes]
+    stable = [i for i in quiet if start+incoming <= i < stop-outgoing]
+    return pixels[stable if len(stable)>=4 else quiet] if quiet else pixels[start:stop]
 
 
 def sample(frames):
@@ -59,7 +72,11 @@ def distance(reference, result):
 def transfer(lab, look):
     toned = lab.copy()
     l = toned[..., 0]
-    l[:] = np.interp(l, look.points, look.output)
+    if look.curve == "hyperframes_cubic":
+        table = compile_curve(look.points, look.output)
+        l[:] = np.interp(l, np.linspace(0, 1, len(table)), table)
+    else:
+        l[:] = np.interp(l, look.points, look.output)
     weight = film.tonal_weights(l)
     protect = 1 - .90 * film.skin_weight(lab)[..., None]
     toned[..., 1:] += protect * (toned[..., 1:] * ((weight @ look.saturation)[..., None] - 1) +
@@ -96,16 +113,18 @@ def fit(reference, source):
     for strength in (.40, .68, .90, 1.0):
         for chroma in (.55, 1.0):
             y = np.maximum.accumulate(np.clip(points + strength*delta, 0, 1))
-            look = Look(points, y, tint*chroma, 1+(sat-1)*chroma, before, before)
-            result = film.oklab(transfer(src, look))
-            if h0.size >= 8:
-                h1 = np.arctan2(result[skin, 2], result[skin, 1])
-                shift = np.abs((h1-h0+np.pi) % (2*np.pi)-np.pi)
-                if np.quantile(shift, .90) > np.deg2rad(8):
-                    continue
-            after = float(np.linalg.norm(_features(result)-target))
-            if after < .95*before and (best is None or after < best.after):
-                best = Look(look.points, look.output, look.tint, look.saturation, before, after)
+            for curve in ("linear", "hyperframes_cubic"):
+                look = Look(points, y, tint*chroma, 1+(sat-1)*chroma, before, before, curve)
+                transferred = transfer(src, look)
+                result = film.oklab(transferred)
+                if h0.size >= 8:
+                    h1 = np.arctan2(result[skin, 2], result[skin, 1])
+                    shift = np.abs((h1-h0+np.pi) % (2*np.pi)-np.pi)
+                    if np.quantile(shift, .90) > np.deg2rad(8):
+                        continue
+                after = float(np.linalg.norm(_features(result)-target))
+                if after < .95*before and (best is None or after < best.after):
+                    best = Look(look.points, look.output, look.tint, look.saturation, before, after, curve)
     return best
 
 
