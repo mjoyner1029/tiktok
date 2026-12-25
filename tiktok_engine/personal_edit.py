@@ -723,7 +723,7 @@ def create_edit(
             previous = analysis.beats[previous_index]
             event = beat.incoming
             needs_pair = event is not None and event.kind in {
-                "dissolve", "directional_wipe", "whip_blur", "cross_zoom", "dip_to_black",
+                "dissolve", "directional_wipe", "radial_iris", "whip_blur", "cross_zoom", "dip_to_black",
             }
             if (
                 event is None
@@ -745,6 +745,7 @@ def create_edit(
         frame += frames
     windows = style.ranges(events, total)
     source_flashes = analysis.flashes
+    next_beats = {(beat.reference, beat.span[0]): beat for beat in analysis.beats}
     planning = {
         "status": "off", "model": None, "selected_shots": 0, "changed_shots": 0, "note": ""
     }
@@ -864,8 +865,13 @@ def create_edit(
             crop = direction.crop_anchor(
                 reference_cue, shot_cue, m.width / m.height, width / height
             )
-            quiet = [j for j in range(a,b) if j not in source_flashes]
-            filtered = pixels[quiet] if quiet else ref_pixels
+            beat = analysis.beats[style_indices[i]]
+            next_beat = next_beats.get((beat.reference, b))
+            filtered = look.stable_reference_pixels(
+                pixels, a, b, source_flashes,
+                incoming=beat.incoming.after if beat.incoming else 0,
+                outgoing=next_beat.incoming.before if next_beat and next_beat.incoming else 0,
+            )
             grade_src = (
                 look.visible_pixels(source_pixels, m.width/m.height, width/height, crop)
                 if framing == "fill" else source_pixels
@@ -925,6 +931,9 @@ def create_edit(
                         else "FilmCraft tonal match" if fallback_grade is not None
                         else "No useful change" if color_match else "Off"
                     ),
+                    "grade_curve": computed_grade.curve if computed_grade is not None else None,
+                    "grade_fit": ({"before": round(computed_grade.before, 5), "after": round(computed_grade.after, 5)}
+                                  if computed_grade is not None else None),
                     "motion": (
                         "Reference camera keyframes" if camera_keys else (
                             "Zoom and pan"
@@ -1176,7 +1185,9 @@ def create_edit(
                         0,
                     ),
                     "direction": event.direction or None,
-                    "moving_inputs": event.kind in {"cross_zoom", "whip_blur", "dissolve", "directional_wipe"}
+                    "renderer": "hyperframes_sdf_iris" if event.kind == "radial_iris"
+                    and any(t is event for _, _, t in windows) else None,
+                    "moving_inputs": event.kind in {"cross_zoom", "whip_blur", "dissolve", "directional_wipe", "radial_iris"}
                     and any(t is event for _, _, t in windows),
                 }
                 for event in events

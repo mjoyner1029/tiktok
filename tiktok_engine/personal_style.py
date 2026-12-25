@@ -22,6 +22,7 @@ from . import personal_filmcraft as filmcraft
 from . import personal_flash as flash
 from . import personal_type as typography
 from . import personal_motion_fx as motion_fx
+from . import personal_hyperframes as hf
 from .personal_edit import FPS, MIN_SHOT_FRAMES, EditError, _active_crop_filter, _input
 
 # Frame-for-frame timing at low cost. Descriptor quantiles use unmasked pixels;
@@ -303,7 +304,7 @@ def _impulse(frames: np.ndarray, means: np.ndarray, cut: int) -> Transition | No
     return Transition(peak, "white_flash" if white else "dip_to_black", 2, 3, strength)
 
 
-def analyze_boundaries(rgb: np.ndarray, raw_cuts: list[int]) -> list[Transition]:
+def analyze_boundaries(rgb: np.ndarray, raw_cuts: list[int], *, aspect: float = W / H) -> list[Transition]:
     """Find native cuts plus high-confidence fades, dissolves and short flashes."""
     images = gray(rgb)
     end = len(images)
@@ -333,6 +334,10 @@ def analyze_boundaries(rgb: np.ndarray, raw_cuts: list[int]) -> list[Transition]
                 score = _blend_fit(images, a, b)
                 if score >= 0.55:
                     candidates.append((score, center, half, "dissolve", ""))
+                else:
+                    score, direction = hf.iris_fit(images, a, b, aspect)
+                    if direction:
+                        candidates.append((score, center, half, "radial_iris", direction))
     for score, center, half, kind, direction in sorted(
         candidates, key=lambda x: (-x[0], -x[2], x[1])
     ):
@@ -438,7 +443,7 @@ def _effects(buf: list[np.ndarray], split: int, event: Transition):
     a_frames, b_frames = buf[:split], buf[split:]
     for i, image in enumerate(buf):
         p = i / max(1, len(buf) - 1)
-        if event.kind in {"dissolve", "directional_wipe", "whip_blur", "cross_zoom"}:
+        if event.kind in {"dissolve", "directional_wipe", "radial_iris", "whip_blur", "cross_zoom"}:
             # Use real motion on both sides, not a frozen cut frame from one.
             a = motion_fx.moving_sample(a_frames,p)
             b = motion_fx.moving_sample(b_frames,p)
@@ -448,7 +453,9 @@ def _effects(buf: list[np.ndarray], split: int, event: Transition):
             else:
                 alpha = (
                     filmcraft.wipe_mask(image.shape[1], image.shape[0], event.direction, p)
-                    if event.kind == "directional_wipe" else p
+                    if event.kind == "directional_wipe" else
+                    hf.iris_mask(image.shape[1], image.shape[0], p, event.direction)[..., None]
+                    if event.kind == "radial_iris" else p
                 )
                 yield filmcraft.linear_mix(a, b, alpha)
         else:

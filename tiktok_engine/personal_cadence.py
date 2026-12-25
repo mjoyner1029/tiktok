@@ -19,6 +19,7 @@ _TRANSITIONS = {
     "whip_blur": 1.15,
     "cross_zoom": 1.3,
     "directional_wipe": 1.25,
+    "radial_iris": 1.25,
     "dissolve": 1.10,
     "dip_to_black": 1.10,
 }
