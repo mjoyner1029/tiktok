@@ -466,8 +466,9 @@ def _video_filter(
     filters = [
         f"scale={max(2, (media.width // 2) * 2)}:{max(2, (media.height // 2) * 2)}",
         "setsar=1",
+        color.normalize(media.path) if color.camera_lut_applied(media.path) else "",
         framing_filter,
-        color.normalize(media.path),
+        "" if color.camera_lut_applied(media.path) else color.normalize(media.path),
         f"fps={FPS}:start_time=0:round=near",
     ]
     if retime:
@@ -561,6 +562,9 @@ def create_edit(
     recording_overlay: bool = False,
     overlay_mode: str = "recording",
     editorial_subtitle: str = "",
+    camera_lut_path: Path | None = None,
+    camera_lut_matrix: str = "bt2020",
+    camera_lut_range: str = "tv",
 ) -> dict:
     """Analyze the reference style and render an approximation from original footage."""
     if not 1 <= len(footage) <= MAX_CLIPS:
@@ -595,6 +599,16 @@ def create_edit(
             "The first reference has no soundtrack. Choose original audio or mute."
         )
     sources = [_probe(path) for path in footage]
+    lut_size = None
+    if camera_lut_path:
+        from .personal_lut import LUTError
+        if "lut3d" not in _run("ffmpeg", "-hide_banner", "-filters"):
+            raise EditError("This FFmpeg build lacks lut3d.")
+        try:
+            lut_size = color.install_camera_lut(camera_lut_path, footage, references,
+                                                 camera_lut_matrix, camera_lut_range)
+        except LUTError as exc:
+            raise EditError(str(exc)) from exc
     if color.normalized_inputs() and color.missing_filters(_run("ffmpeg", "-hide_banner", "-filters")):
         raise EditError(
             "This FFmpeg build cannot convert HDR clips. Install FFmpeg with zscale and tonemap, "
@@ -1223,7 +1237,14 @@ def create_edit(
                 }
                 for event in events
             ],
-            "color_pipeline": {"hdr_inputs_converted": color.normalized_inputs()},
+            "color_pipeline": {
+                "hdr_inputs_converted": color.normalized_inputs(),
+                "camera_lut": ({
+                    "size": lut_size, "footage_inputs": len(sources),
+                    "input_matrix": camera_lut_matrix, "input_range": camera_lut_range,
+                    "output": "Rec.709 SDR", "reference_unchanged": True,
+                } if lut_size else None),
+            },
             "audio_rhythm": audio_rhythm,
             "not_reconstructed": [
                 "Original filter or LUT presets",

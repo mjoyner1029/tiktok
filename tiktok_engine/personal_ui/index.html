@@ -81,6 +81,14 @@
         </label>
       </div>
       <label class="check"><input type="checkbox" id="color-match" checked> Match shadows, highlights, and color</label>
+      <label class="check">Camera log-to-Rec.709 LUT (optional)
+        <input id="camera-lut" type="file" accept=".cube">
+      </label>
+      <div class="grid" id="lut-settings" hidden>
+        <label>Log footage YUV matrix<select id="lut-matrix"><option value="bt2020">Rec.2020 (e.g. Insta360 I-Log)</option><option value="bt709">Rec.709</option></select></label>
+        <label>Input signal range<select id="lut-range"><option value="tv">Video / limited</option><option value="pc">Full</option></select></label>
+      </div>
+      <p class="hint">Only load the camera maker’s matching log-to-Rec.709 3D .cube if ALL original clips were recorded in that profile. Do not use for already graded SDR or HDR. References are not converted by this LUT.</p>
       <label class="check"><input type="checkbox" id="design-match" checked> Add recording overlay (REC, red dot, and ++ marks)</label>
       <label>Title style
         <select id="title-style">

@@ -303,3 +303,36 @@ These are research links. The editor does not retrieve these reels or their
 audio, reuse their words or graphics, or turn them into default source media.
 The user supplies their own footage and title. Both font files are distributed
 under their accompanying licenses.
+
+## Camera log normalization (optional)
+
+Kai's [log-to-film example](https://www.instagram.com/reel/DhRgO3SOpkP/) is a
+reference for the distinction between camera normalization and creative color
+grading. The public reel explicitly demonstrates Insta360 log footage, but we
+do not have the original camera file or the creator's grading node setup.
+
+The editor now accepts a user-supplied camera manufacturer's **log-to-Rec.709
+SDR 3D .cube LUT**. In the browser, select the LUT and its input YUV matrix
+and range; use it only if every original clip was shot in the exact same log
+profile. For Insta360 Luna-series I-Log the manufacturer's documentation
+specifies Rec.2020 source color space. Confirm the signal range from your
+camera/export metadata and obtain the correct SDR LUT from the
+[Insta360 guide](https://onlinemanual.insta360.com/lunaultra/en-us/operation-tutorials/shooting-preview/shooting-specs/i-log).
+Do not choose the ST2084 HDR LUT or a LUT meant for a different profile.
+For mixed cameras/log/SDR, convert individual clips externally first, then
+use the editor without this option. The editor rejects tagged HDR inputs in
+a camera-LUT job rather than applying both transforms.
+
+Normalization runs before shot color measurement and creative reference
+matching, and before any output padding. It is applied only to the original
+footage, not the finished reference. Without a LUT, existing behavior is
+unchanged. The color report records the requested matrix, signal range,
+cube size and count of converted clips; these describe the applied
+transformation, not a guarantee of visual or technical accuracy for unknown
+camera settings. The parser accepts pure 3D CUBE tables of size 2–65, up to
+16 MiB, with numeric finite rows and optional domain bounds. It validates
+and rewrites the file before invoking FFmpeg's tetrahedral LUT filter.
+
+No reference soundtrack or pixels are retrieved or reused for this feature.
+The example's exact creative grade remains unverified, and a finished
+social video cannot reveal its original LUT or grading nodes.
