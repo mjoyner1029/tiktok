@@ -66,6 +66,10 @@ connectDrop("footage-drop", "footage", files => {
   showFiles("footage-list", footage);
 });
 
+$("title-style").addEventListener("change", () => {
+  $("editorial-subtitle-wrap").hidden = $("title-style").value !== "editorial";
+});
+
 function showStyle(style) {
   const names = {
     hard_cut: "Hard cut",
@@ -83,7 +87,8 @@ function showStyle(style) {
   const timingCount = style.shots.filter(s => s.timing_keyframes.length > 0).length;
   $("style-summary").textContent =
     `${style.shots.length} shots · ${cameraCount} keyframed camera moves · ${timingCount} retimed shots · ${effectCount} transition effects and ${style.flash_times.length} in-shot flashes rendered from ${style.cadence.reference_flash_pulses} detected in the references. ${style.viewfinder.status}.` +
-    (style.viewfinder.font ? ` Font: ${style.viewfinder.font} (${style.viewfinder.font_match}).` : "");
+    (style.viewfinder.font ? ` Font: ${style.viewfinder.font} (${style.viewfinder.font_match}).` : "") +
+    (style.editorial_title?.rendered ? ` Editorial title rendered for ${style.editorial_title.duration.toFixed(2)}s (selected preset, not a detected font).` : "");
   if (style.color_pipeline.hdr_inputs_converted) {
     $("style-summary").textContent += ` HDR converted to SDR in ${style.color_pipeline.hdr_inputs_converted} input(s).`;
   }
@@ -164,6 +169,8 @@ $("editor").addEventListener("submit", async event => {
     color_match: $("color-match").checked,
     design_match: $("design-match").checked,
     viewfinder_label: $("overlay-label").value.trim(),
+    overlay_mode: $("title-style").value,
+    editorial_subtitle: $("title-style").value === "editorial" ? $("editorial-subtitle").value.trim() : "",
     duration_mode: $("duration-mode").value,
     duration_seconds: $("duration-mode").value === "custom" ? $("duration-seconds").valueAsNumber : null,
     ai_planning: $("ai-planning").checked,

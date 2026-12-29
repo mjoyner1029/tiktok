@@ -559,6 +559,8 @@ def create_edit(
     frame_shape: str = "reference",
     font_path: Path | None = None,
     recording_overlay: bool = False,
+    overlay_mode: str = "recording",
+    editorial_subtitle: str = "",
 ) -> dict:
     """Analyze the reference style and render an approximation from original footage."""
     if not 1 <= len(footage) <= MAX_CLIPS:
@@ -571,7 +573,11 @@ def create_edit(
         raise EditError("Choose a supported frame shape.")
     if not valid_overlay_text(viewfinder_label):
         raise EditError("Use a single overlay text line of up to 48 characters.")
+    if overlay_mode not in ("recording", "editorial") or not valid_overlay_text(editorial_subtitle):
+        raise EditError("Choose a valid title mode and a subtitle up to 48 characters.")
     viewfinder_label = viewfinder_label.strip()
+    editorial_subtitle = editorial_subtitle.strip()
+    editorial = design_match and overlay_mode == "editorial" and bool(viewfinder_label or editorial_subtitle)
     references = [reference] if isinstance(reference, Path) else list(reference)
     if not 1 <= len(references) <= MAX_REFERENCES:
         raise EditError(f"Choose 1 to {MAX_REFERENCES} reference videos.")
@@ -997,7 +1003,7 @@ def create_edit(
             "-i",
             str(playlist),
         ]
-        if windows or viewfinder or pulse_looks:
+        if windows or viewfinder or pulse_looks or editorial:
             # Normalize the edit list into an MP4 first. Decoding directly from
             # a concat demuxer can drop reordered frames at short GOP boundaries.
             plate = work / "assembled.mp4"
@@ -1019,16 +1025,22 @@ def create_edit(
                     plate, transitioned, width, height, total, windows, pulses=pulse_looks
                 )
                 plate = transitioned
-            args = (["-reinit_filter", "0"] if viewfinder else []) + _input(plate)
+            args = (["-reinit_filter", "0"] if viewfinder or editorial else []) + _input(plate)
         audio_index = 1
         if viewfinder:
             overlay = work / "viewfinder.png"
             typeface = style.render_viewfinder(
-                viewfinder, viewfinder_label if recording_overlay else viewfinder_label.upper(),
+                viewfinder, "" if editorial else (viewfinder_label if recording_overlay else viewfinder_label.upper()),
                 width, height, overlay, font_path, recording=recording_overlay
             )
             args += ["-protocol_whitelist", "file", "-f", "image2", "-i", str(overlay)]
             audio_index = 2
+        if editorial:
+            from .personal_editorial import render_title
+            title_overlay = work / "editorial.png"
+            render_title(title_overlay, viewfinder_label, editorial_subtitle, width, height, font_path)
+            args += ["-protocol_whitelist", "file", "-f", "image2", "-i", str(title_overlay)]
+            audio_index += 1
         audio = work / "soundtrack.wav"
         if audio_chunks:
             with wave.open(str(audio), "wb") as out:
@@ -1039,12 +1051,23 @@ def create_edit(
             args += ["-i", str(audio)]
         elif soundtrack == "reference":
             args += _input(ref.path)
-        if viewfinder:
+        if viewfinder or editorial:
+            graph = "[0:v:0]settb=1/30000,setpts=N*1000[plate]"
+            previous = "plate"
+            if viewfinder:
+                graph += ";[plate][1:v:0]overlay=format=yuv420:eof_action=repeat[hud]"
+                previous = "hud"
+            if editorial:
+                index = 2 if viewfinder else 1
+                # The opening title is timed independently from the persistent HUD.
+                graph += f";[{previous}][{index}:v:0]overlay=format=yuv420:eof_action=repeat:enable='lt(t,3)'[styled]"
+            else:
+                graph += ";[hud]null[styled]"
             args += [
                 "-filter_complex_threads",
                 "2",
                 "-filter_complex",
-                "[0:v:0]settb=1/30000,setpts=N*1000[plate];[plate][1:v:0]overlay=format=yuv420:eof_action=repeat[styled]",
+                graph,
                 "-map",
                 "[styled]",
                 "-map_metadata",
@@ -1147,9 +1170,17 @@ def create_edit(
                 "rendered_transitions": len(windows),
             },
             "flash_times": [round(frame / FPS, 3) for frame in sorted(pulse_looks)],
+            "editorial_title": {
+                "rendered": editorial,
+                "headline": viewfinder_label if editorial else None,
+                "subtitle": editorial_subtitle if editorial else None,
+                "duration": min(3.0, total / FPS) if editorial else 0.0,
+                "font_match": "user-selected preset, not inferred from reference"
+                if editorial else None,
+            },
             "viewfinder": {
                 "rendered": viewfinder is not None,
-                "label": (title or None) if viewfinder else None,
+                "label": (title or None) if viewfinder and not editorial else None,
                 "recording_marks": recording_overlay and viewfinder is not None,
                 "typography_reference": typography_reference,
                 "font": typeface,

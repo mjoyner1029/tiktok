@@ -67,6 +67,8 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         "recording_overlay",
         "design_match",
         "viewfinder_label",
+        "overlay_mode",
+        "editorial_subtitle",
         "ai_planning",
         "story_note",
         "duration_mode",
@@ -92,6 +94,11 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         or not valid_overlay_text(options["viewfinder_label"])
     ):
         raise EditError("Use a single overlay text line of up to 48 characters.")
+    if (
+        options.get("overlay_mode", "recording") not in ("recording", "editorial")
+        or not valid_overlay_text(options.get("editorial_subtitle", ""))
+    ):
+        raise EditError("Choose a valid title mode and a subtitle up to 48 characters.")
     note = options.get("story_note", "")
     if (
         type(options.get("ai_planning", False)) is not bool
