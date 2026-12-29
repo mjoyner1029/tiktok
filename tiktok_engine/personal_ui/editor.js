@@ -70,6 +70,9 @@ $("title-style").addEventListener("change", () => {
   $("editorial-subtitle-wrap").hidden = $("title-style").value !== "editorial";
 });
 
+$("camera-lut").addEventListener("change", () => {
+  $("lut-settings").hidden = !$("camera-lut").files.length;
+});
 function showStyle(style) {
   const names = {
     hard_cut: "Hard cut",
@@ -91,6 +94,10 @@ function showStyle(style) {
     (style.editorial_title?.rendered ? ` Editorial title rendered for ${style.editorial_title.duration.toFixed(2)}s (selected preset, not a detected font).` : "");
   if (style.color_pipeline.hdr_inputs_converted) {
     $("style-summary").textContent += ` HDR converted to SDR in ${style.color_pipeline.hdr_inputs_converted} input(s).`;
+  }
+  if (style.color_pipeline.camera_lut) {
+    const lut = style.color_pipeline.camera_lut;
+    $("style-summary").textContent += ` Camera LUT normalized ${lut.footage_inputs} original clip(s) to Rec.709 before matching; reference unchanged.`;
   }
   if (style.audio_rhythm.adjusted_cuts) {
     $("style-summary").textContent += ` ${style.audio_rhythm.adjusted_cuts} cuts nudged to reference soundtrack accents.`;
@@ -151,6 +158,14 @@ $("editor").addEventListener("submit", async event => {
     }
     files.push(font);
   }
+  const lut = $("camera-lut").files[0];
+  if (lut) {
+    if (!lut.name.toLowerCase().endsWith(".cube") || lut.size > 16 * 1024 ** 2) {
+      $("status").textContent = "Use a 3D .cube LUT under 16 MiB.";
+      return;
+    }
+    files.push(lut);
+  }
   const lengths = files.map(file => file.size);
   if (lengths.reduce((n, size) => n + size, 0) > 4 * 1024 ** 3) {
     $("status").textContent = "The combined upload must be no larger than 4 GB.";
@@ -165,6 +180,9 @@ $("editor").addEventListener("submit", async event => {
     framing: $("framing").value,
     frame_shape: $("frame-shape").value,
     has_overlay_font: Boolean(font),
+    has_camera_lut: Boolean(lut),
+    camera_lut_matrix: $("lut-matrix").value,
+    camera_lut_range: $("lut-range").value,
     sensitivity: Number($("sensitivity").value),
     color_match: $("color-match").checked,
     design_match: $("design-match").checked,

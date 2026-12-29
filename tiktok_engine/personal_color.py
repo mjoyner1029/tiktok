@@ -3,12 +3,14 @@
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import re
 
 _HDR = {"arib-std-b67", "smpte2084"}
 _MATRICES = {"bt2020nc": "2020_ncl", "bt2020c": "2020_cl", "bt709": "709"}
 _PRIMARIES = {"bt2020": "2020", "bt709": "709", "smpte432": "smpte432"}
 _color_scope: ContextVar[dict[Path, str] | None] = ContextVar("input_color", default=None)
+_lut_scope: ContextVar[tuple[Path, dict[Path, str]] | None] = ContextVar("camera_lut", default=None)
 SDR_TAGS = (
     "-color_range", "tv", "-colorspace", "bt709",
     "-color_trc", "bt709", "-color_primaries", "bt709",
@@ -20,7 +22,12 @@ def job_color(fn):
     def run(*args, **kwargs):
         token = _color_scope.set({})
         try:
-            return fn(*args, **kwargs)
+            with TemporaryDirectory(prefix="reference-cut-lut-", dir="/tmp") as folder:
+                lut_token = _lut_scope.set((Path(folder), {}))
+                try:
+                    return fn(*args, **kwargs)
+                finally:
+                    _lut_scope.reset(lut_token)
         finally:
             _color_scope.reset(token)
     return run
@@ -48,6 +55,9 @@ def remember(path, video):
 
 
 def normalize(path: Path) -> str:
+    lut = _lut_scope.get()
+    if lut and path.resolve() in lut[1]:
+        return lut[1][path.resolve()]
     scope = _color_scope.get()
     return scope.get(path.resolve(), "") if scope else ""
 
@@ -63,3 +73,31 @@ def normalized_inputs() -> int:
 def missing_filters(listing: str) -> bool:
     names = set(re.findall(r"^\s*[.A-Z]+\s+(\w+)\s+[AVN|.>]+", listing, flags=re.M))
     return not {"zscale", "tonemap", "sidedata"} <= names
+
+def install_camera_lut(source, footage, references, matrix, input_range):
+    """Apply only to explicitly selected footage, never the reference."""
+    from .personal_lut import LUTError, canonical_cube
+    scope = _lut_scope.get()
+    if scope is None:
+        raise LUTError("Camera LUT can only be used during a render job.")
+    if matrix not in ("bt709", "bt2020") or input_range not in ("tv", "pc"):
+        raise LUTError("Select the matrix and range matching your log footage.")
+    paths = {Path(p).resolve() for p in footage}
+    if paths & {Path(p).resolve() for p in references}:
+        raise LUTError("Use separate reference and source files for camera LUT conversion.")
+    if paths & set(_color_scope.get() or {}):
+        raise LUTError("Do not combine a camera-log LUT with tagged HDR footage.")
+    dest = scope[0] / "camera.cube"
+    size = canonical_cube(Path(source), dest)
+    transform = (
+        f"scale=in_color_matrix={matrix}:in_range={input_range}:out_range=pc,"
+        f"format=gbrpf32le,lut3d=file={dest}:interp=tetrahedral,"
+        "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,"
+        "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+    )
+    scope[1].update({path: transform for path in paths})
+    return size
+
+def camera_lut_applied(path):
+    scope = _lut_scope.get()
+    return bool(scope and path.resolve() in scope[1])

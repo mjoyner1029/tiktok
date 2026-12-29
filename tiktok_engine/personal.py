@@ -75,6 +75,9 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         "duration_seconds",
         "frame_shape",
         "has_overlay_font",
+        "has_camera_lut",
+        "camera_lut_matrix",
+        "camera_lut_range",
     }
     if not isinstance(options, dict) or not required <= options.keys() <= allowed:
         raise EditError("Invalid editor options.")
@@ -83,6 +86,10 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
     )
     modern = "reference_urls" in options or "reference_file_count" in options
     font = options.get("has_overlay_font", False)
+    lut = options.get("has_camera_lut", False)
+    if (type(lut) is not bool or options.get("camera_lut_matrix", "bt2020") not in ("bt709", "bt2020")
+            or options.get("camera_lut_range", "tv") not in ("tv", "pc")):
+        raise EditError("Invalid camera LUT settings.")
     options.setdefault("frame_shape", "footage" if modern else "reference")
     options.setdefault("recording_overlay", modern)
     options.setdefault("viewfinder_label", "" if modern else "CLIP")
@@ -137,7 +144,7 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
     options["reference_urls"] = normalized
     options["reference_file_count"] = file_count
     lengths = options.pop("lengths")
-    offset = file_count + int(font)
+    offset = file_count + int(font) + int(lut)
     if (
         not isinstance(lengths, list)
         or not 1 + offset <= len(lengths) <= MAX_CLIPS + offset
@@ -145,7 +152,9 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         raise EditError(f"Choose a reference and 1 to {MAX_CLIPS} footage clips.")
     if any(type(n) is not int or n < 1 for n in lengths):
         raise EditError("An uploaded file is empty or invalid.")
-    if font and lengths[-1] > 8 * 1024**2:
+    if lut and lengths[-1] > 16 * 1024**2:
+        raise EditError("Use a .cube LUT under 16 MiB.")
+    if font and lengths[-1-int(lut)] > 8 * 1024**2:
         raise EditError("Use a TTF or OTF font under 8 MiB.")
     if sum(lengths) != body_size - size - 4 or sum(lengths) > MAX_UPLOAD:
         raise EditError("The upload size does not match its files.")
@@ -324,6 +333,7 @@ class EditorHandler(BaseHTTPRequestHandler):
             with tempfile.TemporaryDirectory(prefix="personal-edit-") as tmp:
                 directory = Path(tmp)
                 options, files = read_job(self.rfile, int(raw_length), directory)
+                lut = files.pop() if options.pop("has_camera_lut", False) else None
                 font = files.pop() if options.pop("has_overlay_font", False) else None
                 if font:
                     with font.open("rb") as infile:
@@ -353,6 +363,7 @@ class EditorHandler(BaseHTTPRequestHandler):
                     self.server.output / f"{code}.mp4",
                     vision_model=self.server.vision_model,
                     font_path=font,
+                    camera_lut_path=lut,
                     **options,
                 )
         except EditError as exc:
