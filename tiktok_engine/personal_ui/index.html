@@ -82,8 +82,17 @@
       </div>
       <label class="check"><input type="checkbox" id="color-match" checked> Match shadows, highlights, and color</label>
       <label class="check"><input type="checkbox" id="design-match" checked> Add recording overlay (REC, red dot, and ++ marks)</label>
+      <label>Title style
+        <select id="title-style">
+          <option value="recording">Recording label (reference HUD)</option>
+          <option value="editorial">Editorial opening title (bold display + serif)</option>
+        </select>
+      </label>
       <label class="check">Custom overlay text (optional)
         <input id="overlay-label" type="text" maxlength="48" placeholder="Leave blank for recording marks only">
+      </label>
+      <label class="check" id="editorial-subtitle-wrap" hidden>Editorial subtitle (optional)
+        <input id="editorial-subtitle" type="text" maxlength="48" placeholder="A smaller secondary line">
       </label>
       <label class="check">Overlay font file (optional)
         <input id="overlay-font" type="file" accept=".ttf,.otf,font/ttf,font/otf">

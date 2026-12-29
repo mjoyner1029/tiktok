@@ -272,3 +272,34 @@ The [process-reference and hand-cut calibration](calibration/PROCESS_NOTES.md)
 documents the layered Resolve examples, a reproducible 8-second control
 edit, and an opt-in moving-panel test. The default automated planner has
 not been switched to the unproven continuity prototype.
+
+## Editorial opening typography (optional)
+
+Select **Editorial opening title** to turn your own title into a large amber
+display line and add an optional smaller serif line. It appears for the first
+three seconds (or the full edit if shorter). REC, the red dot and both pairs of
+plus marks remain independent and visible throughout. Both empty fields mean
+no editorial title. The default recording-label mode remains unchanged.
+The two fonts are sized against the actual export geometry, not stretched from
+the reference. A supplied font overrides the display face; the bundled serif
+remains separate. The report identifies this as a selected preset rather than
+claiming the reference font was automatically recognized.
+
+Design research, December 28, 2026:
+
+- [Anderson Tai, Day 5](https://www.instagram.com/reel/DhQtLZOxuYK/):
+  observable frames show a large heavy amber display face, a bold white
+  emphasis treatment and much smaller warm serif captions. The posted
+  caption says filming, but the visible opening identifies fonts.
+  This preset implements the typographic hierarchy only; exact font identity,
+  spoken tutorial details and foreground-subject masking were not verified.
+- [Cormac Hayden](https://www.instagram.com/reel/Dg_y32-xYfn/):
+  observable frames show a speaker in the bottom/lower center and explanatory
+  image cards above, with concise small labels. This is a separate
+  picture-in-picture/layout research reference, not evidence of an editing
+  algorithm; semantic image-card selection is not implemented here.
+
+These are research links. The editor does not retrieve these reels or their
+audio, reuse their words or graphics, or turn them into default source media.
+The user supplies their own footage and title. Both font files are distributed
+under their accompanying licenses.
