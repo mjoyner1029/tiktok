@@ -101,6 +101,7 @@ class PlanningTests(unittest.TestCase):
             command = call.call_args.args[0]
             self.assertEqual(command[-2:], ["--", url])
             self.assertIn("--ignore-config", command)
+            self.assertEqual(command[command.index("--format")+1], "bestvideo[ext=mp4][protocol=https][acodec=none]")
 
 
 @unittest.skipUnless(

@@ -68,7 +68,7 @@ editor uses a clean cut instead of inserting an unrelated effect. Longer edits
 reuse the rhythm on fresh source segments, not by looping the reference footage.
 The style report maps output shots to their reference times and shows which
 flashes and transitions were rendered.
-If you select **Use first reference audio**, the soundtrack stays at its original
+If you select **Use uploaded reference file audio**, the soundtrack stays at its original
 speed. Shorter edits trim it, and longer edits have silence after it ends.
 Only the first reference supplies audio; other references contribute visual
 style only. When the first reference's cuts show a clear timing relationship
@@ -156,7 +156,7 @@ Reference Cut makes a shot-level edit plan. It doesn't just apply a cut counter:
   licensed fonts, or uses a default layout if none is detected. It does not copy overlay pixels or captions from the references.
 - **Timing and audio:** Uses the reference cut rhythm at 30 fps and renders
   effects inside the timeline without reducing its length. You can opt into
-  the reference soundtrack; otherwise its music and effects aren't copied.
+  the soundtrack of a reference file you supplied; URL references are video-only.
   The editor doesn't infer a new sound design track.
 - **Review:** Expand **What matched and what didn’t** under the preview. It lists
   the actual source clip and offset, grade and motion choices, and how each
@@ -336,3 +336,41 @@ and rewrites the file before invoking FFmpeg's tetrahedral LUT filter.
 No reference soundtrack or pixels are retrieved or reused for this feature.
 The example's exact creative grade remains unverified, and a finished
 social video cannot reveal its original LUT or grading nodes.
+
+### Automatic render review (experimental)
+
+The browser's **Review encoded edit and refine color when measurements
+improve** switch enables an additional local analysis pass after initial
+shot rendering. Direct Python callers can opt in with `auto_review=True`.
+The editor compares the actual encoded shot's shadows, highlights and
+palette to stable reference samples, attempts one residual LUT per selected
+shot, renders a complete replacement from the same source, and retains the
+replacement only if reserved temporal samples improve by at least 5% and
+0.005 color-distance units, with clipping and skin-hue guards and unchanged
+frame count. A failed/noisy candidate leaves the original shot untouched.
+No correction is attempted on fewer than 12 stable frames or on letterboxed
+shots with mismatched aspect ratios. A maximum of 12 candidate renders is
+allowed per job; this can be slower, so the switch can be disabled.
+
+Use **Download edit report (JSON)** beside the MP4 to retain exact normalized 30-fps output and source-timeline frame positions (not native-frame indices), the style plan and measurements for later review. It is a diagnostic report, not a portable project capable of exact re-rendering. Each export is separately named.
+
+The resulting report distinguishes measured color distance, attempted and
+accepted refinements, and independently detected hard-cut evidence in the
+assembled MP4. It confirms output shape and frame count. Transition and
+flash windows are omitted from hard-cut matching: a missing/unplanned
+detector result is inconclusive. The reported color comparison is on
+pre-transition shots, not post-overlay pixels. The values are not a style
+percentage, blind human assessment, or guarantee of aesthetic similarity.
+Framing, source content, title/font and transition selection remain separate
+from this color correction; they are not automatically fixed by the new
+pass. Existing timing, source range, motion, aspect ratio, overlay and
+soundtrack choices are retained. No network calls are made by review itself.
+
+Reference URLs request video-only streams, not soundtrack downloads. If
+TikTok does not offer a separate video-only stream, supply a reference file
+you have the right to use. Reference soundtrack mode requires a file supplied
+by you; original footage or mute remains available with URL references.
+
+Design reference: Cutscene's [reference comparison documentation](https://github.com/BryceOB13/cutscene/blob/f1b011dd253f25dcd2048ab1198321e6c3de7fa5/docs/reference-edits.md)
+and MIT notice in `third_party/cutscene/`. Lome's public description
+motivated the closed-loop workflow; no proprietary code/assets were used.

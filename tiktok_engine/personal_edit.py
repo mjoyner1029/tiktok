@@ -550,6 +550,7 @@ def create_edit(
     sensitivity: float = 0.30,
     framing: str = "fill",
     color_match: bool = True,
+    auto_review: bool = False,
     design_match: bool = True,
     viewfinder_label: str = "CLIP",
     ai_planning: bool = False,
@@ -567,6 +568,8 @@ def create_edit(
     camera_lut_range: str = "tv",
 ) -> dict:
     """Analyze the reference style and render an approximation from original footage."""
+    if type(auto_review) is not bool:
+        raise EditError("Invalid automatic review setting.")
     if not 1 <= len(footage) <= MAX_CLIPS:
         raise EditError(f"Choose 1 to {MAX_CLIPS} footage clips.")
     if soundtrack not in {"original", "silent", "reference"}:
@@ -813,6 +816,10 @@ def create_edit(
                 "note": plan.issue,
             }
     shot_report = []
+    review_attempts = 0
+    final_review = None
+    if auto_review:
+        from . import personal_review as review
     typeface = None
     pulse_looks = {}
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -916,6 +923,10 @@ def create_edit(
                 {
                     "time": round(ref_t / FPS, 3),
                     "duration": round(duration, 3),
+                    "output_start_frame": ref_t,
+                    "output_frame_count": frames,
+                    "source_start_frame": start,
+                    "reference_start_frame": a - ref_starts[analysis.beats[style_indices[i]].reference],
                     "source": source + 1,
                     "style_reference": analysis.beats[style_indices[i]].reference + 1,
                     "reference_time": round(
@@ -971,34 +982,64 @@ def create_edit(
                 }
             )
             video = work / f"shot-{i:03}.mp4"
-            _ff(
-                "-ss",
-                f"{start / FPS:.6f}",
-                *_input(m.path),
-                "-map",
-                "0:V:0",
-                "-an",
-                "-sn",
-                "-map_metadata",
-                "-1",
-                "-vf",
-                vf,
-                "-frames:v",
-                str(frames),
-                "-c:v",
-                "libx264",
-                "-threads",
-                "2",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "19",
-                *color.SDR_TAGS,
-                "-video_track_timescale",
-                "30000",
-                str(video.resolve()),
-                cwd=work,
-            )
+            def render_shot(filters, destination):
+                _ff(
+                    "-ss",
+                    f"{start / FPS:.6f}",
+                    *_input(m.path),
+                    "-map",
+                    "0:V:0",
+                    "-an",
+                    "-sn",
+                    "-map_metadata",
+                    "-1",
+                    "-vf",
+                    filters,
+                    "-frames:v",
+                    str(frames),
+                    "-c:v",
+                    "libx264",
+                    "-threads",
+                    "2",
+                    "-preset",
+                    "veryfast",
+                    "-crf",
+                    "19",
+                    *color.SDR_TAGS,
+                    "-video_track_timescale",
+                    "30000",
+                    str(destination.resolve()),
+                    cwd=work,
+                )
+            render_shot(vf, video)
+            if auto_review and color_match:
+                # Fit bars would bias encoded-vs-reference color comparisons.
+                if framing == "fit" and abs(m.width/m.height - width/height) > .01:
+                    shot_report[-1]["encoded_review"] = {
+                        "status": "unmeasured", "reason": "Letterbox/pillarbox would bias color comparison",
+                        "attempted": False, "accepted": False,
+                    }
+                else:
+                    residual_lut = work / f"review-{i:03}.cube"
+                    candidate = work / f"candidate-{i:03}.mp4"
+                    def render_candidate(lut_path, dest):
+                        second = f"format=gbrp,lut3d=file={lut_path.name}:interp=tetrahedral"
+                        corrected_grade = color.pipeline(grade, second)
+                        corrected = _video_filter(
+                            m, width, height, frames, framing, corrected_grade, motion, crop,
+                            retime=motion_fx.time_filter(timing_keys,FPS),
+                        )
+                        render_shot(corrected, dest)
+                    safe_start = a + (beat.incoming.after if beat.incoming else 0)
+                    safe_stop = b - (next_beat.incoming.before if next_beat and next_beat.incoming else 0)
+                    stable = [j for j in range(safe_start, safe_stop) if j not in source_flashes]
+                    result = review.review_shot(
+                        pixels[stable], video, candidate, frames, residual_lut, render_candidate,
+                        allow_revision=review_attempts < review.MAX_REVISIONS,
+                    )
+                    review_attempts += int(result["attempted"])
+                    shot_report[-1]["encoded_review"] = result
+                    candidate.unlink(missing_ok=True)
             chunks.append(f"file {video.name}\nduration {duration:.9f}\n")
             if soundtrack == "original" and any(s.audio for s in sources):
                 wav = work / f"shot-{i:03}.wav"
@@ -1134,6 +1175,37 @@ def create_edit(
                 f"Render timing check failed ({count if count is not None else 'unknown'} of {total} frames). "
                 "No partial edit was saved."
             )
+        if auto_review:
+            # Measure the assembled MP4, not the requested edit list. A visual
+            # detector cannot confirm every cut between similarly composed shots.
+            encoded = _probe(tmp_output)
+            if (encoded.width, encoded.height) != (width, height):
+                raise EditError("Render shape check failed.")
+            ignored = [(a, b) for a, b, _ in windows]
+            ignored.extend((f-3, f+4) for f in pulse_looks)
+            hard_boundaries = [event.frame for event in events if event.kind == "hard_cut"]
+            try:
+                evidence = review.cadence_evidence(
+                    hard_boundaries, _detect_cuts(tmp_output, sensitivity), total, ignored
+                )
+            except EditError:
+                evidence = {"status": "unmeasured", "reason": "Scene-change detector unavailable"}
+            results = [shot["encoded_review"] for shot in shot_report if "encoded_review" in shot]
+            measured = [item for item in results if item.get("selected_distance") is not None]
+            final_review = {
+                "status": "measured", "verified_frames": count,
+                "verified_shape": [encoded.width, encoded.height],
+                "shot_color_samples_measured": len(measured),
+                "corrections_attempted": review_attempts,
+                "corrections_accepted": sum(item["accepted"] for item in results),
+                "revision_budget": review.MAX_REVISIONS,
+                "cadence_evidence": evidence,
+                "limitations": [
+                    "Color checks use pre-transition encoded shots; final overlays and transition pixels may differ.",
+                    "Temporal validation samples are not an independent aesthetic or generalization test.",
+                    "Exact font, transition, cinematic composition and subjective likeness are not certified.",
+                ],
+            }
         tmp_output.chmod(0o600)
         # Atomic publication that cannot overwrite a file created during the render.
         try:
@@ -1152,6 +1224,8 @@ def create_edit(
     title = viewfinder_label if recording_overlay else viewfinder_label.upper()
     used_references = [analysis.beats[j].reference for j in style_indices]
     return {
+        "report_schema": "reference-cut/report-1",
+        "fps": FPS,
         "duration": total / FPS,
         "duration_mode": duration_mode,
         "reference_duration": reference_total / FPS,
@@ -1175,6 +1249,7 @@ def create_edit(
         "footage_used": len({src for src, _ in assignments}),
         "style": {
             "shots": shot_report,
+            "encoded_review": final_review,
             "planning": planning,
             "direction": {"changed_from_cadence_plan": direction_changes},
             "cadence": {

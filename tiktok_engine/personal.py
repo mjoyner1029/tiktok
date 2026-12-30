@@ -66,6 +66,7 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         "reference_file_count",
         "recording_overlay",
         "design_match",
+        "auto_review",
         "viewfinder_label",
         "overlay_mode",
         "editorial_subtitle",
@@ -97,6 +98,7 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
         raise EditError("Invalid overlay font or frame shape setting.")
     if (
         type(options.get("design_match", True)) is not bool
+        or type(options.get("auto_review", False)) is not bool
         or type(options["recording_overlay"]) is not bool
         or not valid_overlay_text(options["viewfinder_label"])
     ):
@@ -141,6 +143,8 @@ def read_job(stream, body_size: int, directory: Path) -> tuple[dict, list[Path]]
             normalized.append(link)
     if not normalized and not file_count:
         raise EditError("Add at least one TikTok link or reference video file.")
+    if normalized and options["soundtrack"] == "reference":
+        raise EditError("Reference audio is available only from a file you supply, not a URL.")
     options["reference_urls"] = normalized
     options["reference_file_count"] = file_count
     lengths = options.pop("lengths")
