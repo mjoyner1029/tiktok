@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 const references = [];
 const footage = [];
+let reportUrl = null;
 function addFiles(target, added, limit) {
   for (const file of added) {
     if (target.length >= limit) break;
@@ -104,6 +105,15 @@ function showStyle(style) {
   } else if (style.audio_rhythm.status === "no_clear_sync") {
     $("style-summary").textContent += " No clear audio-cut pattern; visual timing preserved.";
   }
+  if (style.encoded_review) {
+    const review = style.encoded_review;
+    const cadence = review.cadence_evidence;
+    $("style-summary").textContent += ` Encoded review: ${review.verified_frames} frames verified; ${review.corrections_accepted}/${review.corrections_attempted} color refinements accepted.`;
+    if (cadence.observed_near_plan !== undefined) {
+      $("style-summary").textContent += ` ${cadence.observed_near_plan}/${cadence.planned_hard_boundaries} planned hard cuts independently detected (visual evidence only).`;
+    }
+    $("style-summary").textContent += " This is not a cinematic similarity score.";
+  }
   const plan = style.planning;
   $("planning-summary").textContent = plan.status === "off"
     ? `${style.direction.changed_from_cadence_plan} shot choices changed after matching reference framing and movement. Local AI was off.`
@@ -115,6 +125,7 @@ function showStyle(style) {
     item.textContent =
       `${shot.time.toFixed(2)}s: ${entry}reference ${shot.style_reference} at ${shot.reference_time.toFixed(2)}s, clip ${shot.source} at ${shot.source_time.toFixed(2)}s, ` +
       `${shot.direction.reference_framing} (reference) → ${shot.direction.source_framing} (selected), ${shot.grade}${shot.grade_curve === "hyperframes_cubic" ? " (smooth cubic curve)" : ""}, motion: ${shot.motion}${shot.timing_keyframes.length ? ", keyframed speed" : ""}` +
+      (shot.encoded_review ? `. Encoded review: ${shot.encoded_review.reason}` : "") +
       (shot.direction.possible_cut_inside_source ? ". Source may already contain a cut" : "") +
       (shot.selection === "local_vision" ? `. AI pick${shot.selection_reason ? ": " + shot.selection_reason : ""}` : "");
     return item;
@@ -147,6 +158,10 @@ $("editor").addEventListener("submit", async event => {
   }
   if (urls.length + references.length > 4) {
     $("status").textContent = "Use up to four reference links or files total.";
+    return;
+  }
+  if (urls.length && $("soundtrack").value === "reference") {
+    $("status").textContent = "Reference audio needs an uploaded file. Choose original audio or mute for URLs.";
     return;
   }
   const files = [...references, ...footage];
@@ -185,6 +200,7 @@ $("editor").addEventListener("submit", async event => {
     camera_lut_range: $("lut-range").value,
     sensitivity: Number($("sensitivity").value),
     color_match: $("color-match").checked,
+    auto_review: $("auto-review").checked,
     design_match: $("design-match").checked,
     viewfinder_label: $("overlay-label").value.trim(),
     overlay_mode: $("title-style").value,
@@ -220,6 +236,12 @@ $("editor").addEventListener("submit", async event => {
     if (letterboxed) $("style-summary").textContent += ` Ignored black borders in ${letterboxed} reference(s).`;
     $("video").src = data.video;
     $("download").href = data.video;
+    if (reportUrl) URL.revokeObjectURL(reportUrl);
+    reportUrl = URL.createObjectURL(new Blob([JSON.stringify(data.profile, null, 2)], {type: "application/json"}));
+    $("download-report").href = reportUrl;
+    const version = data.video.split("/").pop().replace(/\.mp4$/, "");
+    $("download").download = "reference-cut-" + version + ".mp4";
+    $("download-report").download = "reference-cut-" + version + "-report.json";
     $("result").hidden = false;
     $("status").textContent = "Your edit is ready.";
   } catch (error) {

@@ -54,7 +54,7 @@
           <select id="soundtrack">
             <option value="original">Keep my footage audio</option>
             <option value="silent">Mute</option>
-            <option value="reference">Use first reference audio (if you have rights)</option>
+            <option value="reference">Use uploaded reference file audio (if you have rights)</option>
           </select>
         </label>
         <label>Frame shape
@@ -81,6 +81,7 @@
         </label>
       </div>
       <label class="check"><input type="checkbox" id="color-match" checked> Match shadows, highlights, and color</label>
+      <label class="check"><input type="checkbox" id="auto-review" checked> Review encoded edit and refine color when measurements improve (slower)</label>
       <label class="check">Camera log-to-Rec.709 LUT (optional)
         <input id="camera-lut" type="file" accept=".cube">
       </label>
@@ -119,7 +120,7 @@
     <h2>Your edit</h2>
     <p id="profile"></p>
     <video id="video" controls playsinline preload="metadata"></video>
-    <p><a id="download" download="reference-cut.mp4">Download MP4</a></p>
+    <p><a id="download" download="reference-cut.mp4">Download MP4</a> · <a id="download-report" download="reference-cut-report.json">Download edit report (JSON)</a></p>
     <details id="style-report">
       <summary>What matched and what didn’t</summary>
       <p id="style-summary"></p>
@@ -130,7 +131,7 @@
       <ul id="unmatched"></ul>
     </details>
   </section>
-  <footer>Uploaded footage is processed on this computer. A TikTok link fetches only the public reference.</footer>
+  <footer>Uploaded footage is processed on this computer. A TikTok link requests a video-only reference. Upload an authorized file if no separate video stream is available.</footer>
 </main>
 </body>
 </html>

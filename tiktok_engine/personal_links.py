@@ -64,7 +64,7 @@ def download_reference(value: str, folder: Path) -> Path:
                 "--max-filesize",
                 "200M",
                 "--format",
-                "best[ext=mp4][protocol=https]",
+                "bestvideo[ext=mp4][protocol=https][acodec=none]",
                 "--output",
                 str(dest.resolve()),
                 "--",
@@ -86,7 +86,7 @@ def download_reference(value: str, folder: Path) -> Path:
         or not 0 < dest.stat().st_size <= 200 * 1024**2
     ):
         raise EditError(
-            "Could not download this TikTok. It may be restricted, unavailable, or over 3 minutes. "
+            "Could not retrieve video-only TikTok footage. This link may lack a separate silent video stream, be restricted, or exceed 3 minutes. "
             "If you have a copy you can use, upload the video file instead."
         )
     return dest
