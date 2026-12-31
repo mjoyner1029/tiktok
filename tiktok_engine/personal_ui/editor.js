@@ -63,7 +63,7 @@ $("swap-reference").addEventListener("click", () => {
   $("link").focus();
 });
 connectDrop("footage-drop", "footage", files => {
-  addFiles(footage, files, 24);
+  addFiles(footage, files, 160);
   showFiles("footage-list", footage);
 });
 
