@@ -84,7 +84,7 @@ def transfer(lab, look):
     return np.clip(film._rgb(toned), 0, 1)
 
 
-def fit(reference, source):
+def fit(reference, source, *, strength_limit=1.0):
     ref, src = sample(reference), sample(source)
     if not len(ref) or not len(src):
         return None
@@ -110,8 +110,8 @@ def fit(reference, source):
     skin = film.skin_weight(src) >= .8
     h0 = np.arctan2(src[skin, 2], src[skin, 1])
     best = None
-    for strength in (.40, .68, .90, 1.0):
-        for chroma in (.55, 1.0):
+    for strength in sorted({min(x, strength_limit) for x in (.40, .68, .90, 1.0)}):
+        for chroma in sorted({min(x, strength_limit) for x in (.55, 1.0)}):
             y = np.maximum.accumulate(np.clip(points + strength*delta, 0, 1))
             for curve in ("linear", "hyperframes_cubic"):
                 look = Look(points, y, tint*chroma, 1+(sat-1)*chroma, before, before, curve)
