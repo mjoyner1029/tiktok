@@ -34,7 +34,7 @@
         Drop your clips here or click to browse
         <input type="file" accept="video/*,.mkv,.mov,.mp4,.webm,.avi,.mxf" id="footage" multiple>
       </label>
-      <p class="hint">Add more footage than the reference’s length so there’s room to choose shots.</p>
+      <p class="hint">Add up to 160 footage clips. Large batches are screened for usable shots before detailed planning.</p>
       <ul id="footage-list" aria-label="Footage in this edit"></ul>
     </section>
     <section>
@@ -42,6 +42,7 @@
       <div class="options">
         <label>Edit length
           <select id="duration-mode">
+            <option value="full_trip">Whole trip — every usable clip</option>
             <option value="auto">Automatic from my footage</option>
             <option value="custom">Set a custom length</option>
             <option value="match">Match total reference length</option>
@@ -68,8 +69,8 @@
         </label>
         <label>Framing
           <select id="framing">
-            <option value="fill">Fill output frame</option>
             <option value="fit">Fit entire footage frame</option>
+            <option value="fill">Fill output frame</option>
           </select>
         </label>
         <label>Cut detection

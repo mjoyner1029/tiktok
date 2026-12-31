@@ -24,12 +24,14 @@ MAX_REFERENCE_SEC = 180
 MAX_REFERENCES = 4
 MAX_OUTPUT_SEC = 180
 AUTO_MAX_SEC = 60
-DURATION_MODES = ("auto", "custom", "match")
+DURATION_MODES = ("auto", "custom", "match", "full_trip")
 FRAME_SHAPES = ("footage", "reference", "portrait", "landscape", "square")
 MAX_SOURCE_SEC = 1800
-MAX_CLIPS = 24
+MAX_CLIPS = 160
+PREFERRED_RENDER_CLIPS = 24
 MAX_SHOTS = 220
 MIN_SHOT_FRAMES = 7  # avoid single-frame detection noise
+FULL_TRIP_MIN_FRAMES = 3  # preserve genuine short recorded inserts when requested
 MEDIA_FORMATS = "mov,matroska,avi,mpegts,mxf"
 
 
@@ -44,6 +46,7 @@ class Media:
     width: int
     height: int
     audio: bool
+    capture_time: str | None = None
 
 
 def _run(tool: str, *args: str, timeout: int = 180, cwd: Path | None = None) -> str:
@@ -84,7 +87,7 @@ def _input(path: Path) -> list[str]:
     ]
 
 
-def _ff(*args: str, cwd: Path | None = None) -> str:
+def _ff(*args: str, cwd: Path | None = None, timeout: int = 180) -> str:
     return _run(
         "ffmpeg",
         "-hide_banner",
@@ -96,6 +99,7 @@ def _ff(*args: str, cwd: Path | None = None) -> str:
         "-y",
         *args,
         cwd=cwd,
+        timeout=timeout,
     )
 
 
@@ -158,6 +162,8 @@ def _probe(path: Path) -> Media:
             width,
             height,
             any(s["codec_type"] == "audio" for s in streams),
+            data.get("format", {}).get("tags", {}).get("creation_time")
+            or video.get("tags", {}).get("creation_time"),
         )
     except (KeyError, StopIteration, ValueError, TypeError) as exc:
         raise EditError(f"{path.name}: could not read a usable video stream.") from exc
@@ -307,7 +313,7 @@ def _continuous_assignments(lengths, capacities, mismatch, boundaries):
 
 def _validate_duration(mode: str, seconds: float | None) -> None:
     if mode not in DURATION_MODES:
-        raise EditError("Choose automatic, custom, or match reference length.")
+        raise EditError("Choose full trip, automatic, custom, or match reference length.")
     if mode == "custom":
         if type(seconds) not in (float, int) or not 0.25 <= seconds <= MAX_OUTPUT_SEC:
             raise EditError(
@@ -595,13 +601,32 @@ def create_edit(
     if output.exists():
         raise EditError("The output already exists. Choose a new filename.")
     _validate_duration(duration_mode, duration_seconds)
+    full_trip = duration_mode == "full_trip"
+    if full_trip:
+        # Do not alter the source framing to mimic a landscape reference.
+        frame_shape, framing = "footage", "fit"
     refs = [_probe(path) for path in references]
     ref = refs[0]  # A single, explicit source for legacy shape/audio settings.
     if soundtrack == "reference" and not ref.audio:
         raise EditError(
             "The first reference has no soundtrack. Choose original audio or mute."
         )
-    sources = [_probe(path) for path in footage]
+    large_batch = len(footage) > PREFERRED_RENDER_CLIPS or full_trip
+    sources = []
+    source_numbers = []
+    skipped_sources = []
+    for number, path in enumerate(footage, 1):
+        try:
+            media = _probe(path)
+        except EditError:
+            if not large_batch:
+                raise
+            skipped_sources.append({"source": number, "reason": "unreadable_media"})
+            continue
+        sources.append(media)
+        source_numbers.append(number)
+    if not sources:
+        raise EditError("No usable footage could be read from this batch.")
     lut_size = None
     if camera_lut_path:
         from .personal_lut import LUTError
@@ -673,7 +698,51 @@ def create_edit(
         for beat, (a, b) in zip(analysis.beats, reference_ranges)
     ]
     reference_visuals = [style.describe(pixels[a:b]) for a, b in reference_ranges]
-    source_visuals = [
+    batch_report = {
+        "uploaded": len(footage), "screened": 0,
+        "shortlisted": len(sources), "selected_source_numbers": list(source_numbers),
+        "skipped": skipped_sources,
+    }
+    if large_batch:
+        from . import personal_batch
+
+        candidates = []
+        for i, media in enumerate(sources):
+            capacity = math.floor(media.duration * FPS + 1e-6)
+            if capacity < (FULL_TRIP_MIN_FRAMES if full_trip else MIN_SHOT_FRAMES):
+                skipped_sources.append({"source": source_numbers[i], "reason": "too_short"})
+                continue
+            try:
+                try:
+                    sample = style.decode(media.path, min(2.0, media.duration * 0.25),
+                                          min(3, capacity))
+                except EditError:
+                    if not full_trip:
+                        raise
+                    sample = style.decode(media.path, 0, min(3, capacity))
+                score = personal_batch.quality_score(sample)
+            except (EditError, ValueError):
+                skipped_sources.append({"source": source_numbers[i], "reason": "frame_screen_failed"})
+                continue
+            candidates.append(personal_batch.Candidate(i, capacity, score))
+        if not candidates:
+            raise EditError("None of the uploaded clips passed the batch frame check.")
+        if full_trip:
+            selected = [c.index for c in candidates]
+        else:
+            available = [c.frames for c in candidates]
+            required = _target_frames(duration_mode, duration_seconds, reference_total, available)
+            # Auto duration depends on all usable source time.
+            if duration_mode == "auto":
+                required = min(sum(available), math.ceil(AUTO_MAX_SEC * FPS * 1.5))
+            longest = max(reference_lengths) if duration_mode == "match" else 0
+            selected = personal_batch.choose_pool(candidates, PREFERRED_RENDER_CLIPS,
+                                                  required, longest)
+        sources = [sources[i] for i in selected]
+        source_numbers = [source_numbers[i] for i in selected]
+        batch_report.update(screened=len(candidates), shortlisted=len(selected),
+                            selected_source_numbers=list(source_numbers))
+    source_visuals = [] if full_trip else [
         style.describe(
             style.decode(
                 m.path,
@@ -693,14 +762,30 @@ def create_edit(
     ]
     capacities = [math.floor(m.duration * FPS + 1e-6) for m in sources]
     emphasis = cadence.measure_emphasis(analysis.beats, analysis.flashes, reference_cues)
-    total, style_indices, lengths, assignments = _adapt_plan(
-        duration_mode, duration_seconds, reference_lengths, capacities, mismatch,
-        [beat.reference for beat in analysis.beats], emphasis,
-    )
+    coverage = None
+    trip_chapters = None
+    trip_order = None
+    if full_trip:
+        from . import personal_trip as trip
+        ordered, trip_order, trip_chapters = trip.capture_order(sources)
+        style_indices, lengths = trip.trip_lengths([capacities[i] for i in ordered], reference_lengths)
+        total = sum(lengths)
+        # Keep source identity fixed and sample visually coherent windows.
+        boundaries = _source_boundaries(sources, capacities)
+        assignments = [(src, trip.choose_window(sources[src], capacities[src], n,
+                         boundaries[src], reference_cues[beat]))
+                       for src, n, beat in zip(ordered, lengths, style_indices)]
+        coverage = trip.assert_coverage(source_numbers, assignments, lengths, capacities,
+                                        len(footage), skipped_sources)
+    else:
+        total, style_indices, lengths, assignments = _adapt_plan(
+            duration_mode, duration_seconds, reference_lengths, capacities, mismatch,
+            [beat.reference for beat in analysis.beats], emphasis,
+        )
     audio_rhythm = {"status": "off", "adjusted_cuts": 0}
     # Do not change timings unless the reference soundtrack is explicitly
     # selected and the original cuts demonstrate consistent sync to it.
-    if soundtrack == "reference" and duration_mode != "match" and len(lengths) > 1:
+    if soundtrack == "reference" and duration_mode != "match" and not full_trip and len(lengths) > 1:
         audio_end = round(ref.duration * FPS)
         onsets = rhythm.read_onsets(ref.path, ref.duration, FPS)
         original_cuts = sorted(
@@ -727,15 +812,16 @@ def create_edit(
     style_ranges = [reference_ranges[i] for i in style_indices]
     timeline_cues = [reference_cues[i] for i in style_indices]
     baseline_assignments = assignments
-    boundaries = _source_boundaries(sources, capacities)
-    clean_plan = _continuous_assignments(
-        lengths, capacities, [mismatch[i] for i in style_indices], boundaries
-    )
-    assignments = direction.choose_shots(
-        timeline_cues, sources, capacities, lengths,
-        clean_plan if clean_plan is not None else baseline_assignments,
-        boundaries=boundaries, lock_scenes=clean_plan is not None,
-    )
+    if not full_trip:
+        boundaries = _source_boundaries(sources, capacities)
+        clean_plan = _continuous_assignments(
+            lengths, capacities, [mismatch[i] for i in style_indices], boundaries
+        )
+        assignments = direction.choose_shots(
+            timeline_cues, sources, capacities, lengths,
+            clean_plan if clean_plan is not None else baseline_assignments,
+            boundaries=boundaries, lock_scenes=clean_plan is not None,
+        )
     direction_changes = sum(a != b for a, b in zip(assignments, baseline_assignments))
     events = []
     frame = 0
@@ -751,6 +837,8 @@ def create_edit(
             if (
                 event is None
                 or beat.reference != previous.reference
+                or (full_trip and trip_chapters[slot] != trip_chapters[slot - 1])
+                or (full_trip and min(frames, lengths[slot - 1]) < MIN_SHOT_FRAMES)
                 or (needs_pair and previous_index != style_index - 1)
             ):
                 events.append(style.Transition(frame, "hard_cut"))
@@ -773,7 +861,10 @@ def create_edit(
         "status": "off", "model": None, "selected_shots": 0, "changed_shots": 0, "note": ""
     }
     ai_reasons = {}
-    if ai_planning:
+    if ai_planning and full_trip:
+        planning["status"] = "fallback"
+        planning["note"] = "Coverage-first mode uses chronological local window selection; unconstrained AI source replacement is disabled."
+    elif ai_planning:
         from .personal_vision import make_plan
 
         plan = make_plan(
@@ -834,7 +925,7 @@ def create_edit(
             a, b = style_ranges[i]
             ref_pixels = pixels[a:b]
             for ref_frame, strength in source_flashes.items():
-                if a <= ref_frame < b:
+                if a <= ref_frame < b and not (full_trip and frames < MIN_SHOT_FRAMES):
                     moment = ref_t + min(frames - 1, (ref_frame - a) * frames // (b - a))
                     observed = flash.measure(pixels, ref_frame, strength)
                     if observed and (moment not in pulse_looks or pulse_looks[moment].strength < strength):
@@ -865,7 +956,7 @@ def create_edit(
             camera_keys = []
             timing_keys = []
             # Don't retime the video independently of retained dialogue/music.
-            can_retime = soundtrack != "original" or not m.audio
+            can_retime = (soundtrack != "original" or not m.audio) and not full_trip
             if (framing == "fill" or can_retime) and frames >= 8:
                 ref_path = motion_fx.observe_path(style.gray(ref_pixels), style._flow)
                 if ref_path is not None:
@@ -903,10 +994,12 @@ def create_edit(
                 look.visible_pixels(source_pixels, m.width/m.height, width/height, crop)
                 if framing == "fill" else source_pixels
             )
-            computed_grade = look.fit(filtered, grade_src) if color_match else None
+            computed_grade = (look.fit(filtered, grade_src, strength_limit=.65)
+                              if full_trip else look.fit(filtered, grade_src)) if color_match else None
             fallback_grade = None
             if color_match and computed_grade is None:
-                fallback_grade = filmcraft.estimate_grade(filtered, grade_src)
+                fallback_grade = (filmcraft.estimate_grade(filtered, grade_src, strength_limit=.65)
+                                  if full_trip else filmcraft.estimate_grade(filtered, grade_src))
             grade = ""
             if computed_grade is not None or fallback_grade is not None:
                 lut = work / f"grade-{i:03}.cube"
@@ -927,7 +1020,7 @@ def create_edit(
                     "output_frame_count": frames,
                     "source_start_frame": start,
                     "reference_start_frame": a - ref_starts[analysis.beats[style_indices[i]].reference],
-                    "source": source + 1,
+                    "source": source_numbers[source],
                     "style_reference": analysis.beats[style_indices[i]].reference + 1,
                     "reference_time": round(
                         (a - ref_starts[analysis.beats[style_indices[i]].reference]) / FPS, 3
@@ -1035,7 +1128,7 @@ def create_edit(
                     stable = [j for j in range(safe_start, safe_stop) if j not in source_flashes]
                     result = review.review_shot(
                         pixels[stable], video, candidate, frames, residual_lut, render_candidate,
-                        allow_revision=review_attempts < review.MAX_REVISIONS,
+                        allow_revision=not full_trip and review_attempts < review.MAX_REVISIONS,
                     )
                     review_attempts += int(result["attempted"])
                     shot_report[-1]["encoded_review"] = result
@@ -1168,6 +1261,7 @@ def create_edit(
             "-movflags",
             "+faststart+write_colr",
             str(tmp_output),
+            timeout=900 if full_trip else 180,
         )
         count = _frame_count(tmp_output)
         if count != total:
@@ -1247,6 +1341,15 @@ def create_edit(
         "cuts": len(lengths) - 1,
         "shot_seconds": [round(n / FPS, 3) for n in lengths],
         "footage_used": len({src for src, _ in assignments}),
+        "footage_batch": batch_report,
+        "source_coverage": ({
+            "status": "complete", "ordering": trip_order,
+            "usable_sources": len(sources), "uploaded": len(footage),
+            "skipped": skipped_sources,
+            "excerpts": [dict(row, chapter=chapter)
+                         for row, chapter in zip(coverage, trip_chapters)],
+            "limitations": "Capture-time gaps group chapters; semantic scene understanding is not verified.",
+        } if full_trip else None),
         "style": {
             "shots": shot_report,
             "encoded_review": final_review,

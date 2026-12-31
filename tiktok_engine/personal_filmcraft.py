@@ -112,7 +112,7 @@ def _transfer(lab, offsets):
     return np.clip(_rgb(lab + delta), 0, 1)
 
 
-def estimate_grade(reference, source) -> Grade | None:
+def estimate_grade(reference, source, *, strength_limit=1.0) -> Grade | None:
     """Fit modest per-band shifts and only accept an improved color score."""
     ref, src = _sample(reference), _sample(source)
     rw, rt = _stats(ref)
@@ -128,7 +128,7 @@ def estimate_grade(reference, source) -> Grade | None:
     skin_hue = np.degrees(np.arctan2(src[skin, 2], src[skin, 1]))
     best = None
     best_score = before
-    for strength in (0.25, 0.50, 0.75, 1.0):
+    for strength in sorted({min(x, strength_limit) for x in (0.25, 0.50, 0.75, 1.0)}):
         candidate = (offsets * strength).astype(np.float32)
         transformed = oklab(_transfer(src, candidate))
         if skin_hue.size >= 8:

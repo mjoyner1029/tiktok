@@ -43,6 +43,26 @@ class FrameGateTests(unittest.TestCase):
         self.assertIn("tonemap=", simulated())
         self.assertEqual(color.normalize(clip), "")
 
+    def test_dolby_vision_hlg_base_layer_has_separate_normalization(self):
+        clip = Path("/iphone-fixture.mov")
+
+        @color.job_color
+        def simulated(transfer, side_data):
+            color.remember(clip, {"color_transfer": transfer,
+                                  "side_data_list": side_data})
+            return color.normalize(clip)
+
+        dv84 = [{"dv_profile": 8, "dv_bl_signal_compatibility_id": 4}]
+        self.assertIn("npl=300,", simulated("arib-std-b67", dv84))
+        self.assertIn("npl=300,", simulated("arib-std-b67", [
+            {"rotation": -90}, {"dv_profile": "8", "dv_bl_signal_compatibility_id": "4"}
+        ]))
+        self.assertIn("npl=100,", simulated("arib-std-b67", []))
+        self.assertIn("npl=100,", simulated("arib-std-b67", [
+            {"dv_profile": 8, "dv_bl_signal_compatibility_id": 1}
+        ]))
+        self.assertIn("npl=100,", simulated("smpte2084", dv84))
+
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
 class RenderHDRTests(unittest.TestCase):

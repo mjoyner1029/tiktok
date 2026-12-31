@@ -28,7 +28,7 @@ port is busy.
    of reference footage total. If a link can't be fetched, remove it and use a
    local copy you have permission to use. No TikTok credentials are needed and
    nothing is posted.
-2. Add 1–24 original footage clips. By default the first clip sets export
+2. Add 1–160 original footage clips. By default the first clip sets export
    orientation and proportions: vertical footage stays vertical even with a
    landscape reference. If mixing orientations, put your preferred shape first
    or pick a specific export shape. **Fill** lets the editor reframe to fill
@@ -53,7 +53,29 @@ render analyzes the newly supplied references.
 
 ## Choose the length independently
 
-The browser starts in **Automatic from my footage**: it aims for about
+The browser starts in **Whole trip — every usable clip**. This mode includes
+one continuous excerpt from every readable source. It uses embedded capture
+times when all inputs have them. Otherwise, it uses upload order. It groups
+long gaps in capture time into chapters. Capture time is not proof that the
+editor understands the scene.
+
+Whole trip selects the runtime from the recorded clips and the reference's
+rhythm, not the reference's total runtime. It preserves a full-frame fit and
+the shape of the first usable source. The export is limited to 180 seconds.
+If you want longer excerpts, divide a large trip into chronological batches
+and render each batch in Whole trip mode. The report maps every included
+clip to exact source and output frame ranges and lists any unreadable or
+technically too-short inputs. The editor rejects a plan with omitted or
+duplicated usable clips. Very brief recorded inserts with at least three
+usable frames can appear as clean cuts rather than being discarded.
+
+Whole trip uses local visual measurements to choose excerpts and restrained
+grading. It does not let the optional AI planner replace a source, does not
+retime the excerpts, and measures rather than reapplies correction in the
+encoded review. Subject understanding and exact creative likeness still
+require review.
+
+Choose **Automatic from my footage** for a shorter highlight edit of about
 two-thirds of your usable footage, up to one minute. Choose **Set a custom
 length** for any length from 0.25 to 180 seconds, or **Match total reference
 length** if timing the output to the original matters. The editor does not

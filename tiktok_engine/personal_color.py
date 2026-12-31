@@ -43,11 +43,23 @@ def remember(path, video):
     matrix = _MATRICES.get(video.get("color_space"), "2020_ncl")
     primaries = _PRIMARIES.get(video.get("color_primaries"), "2020")
     level = "full" if video.get("color_range") == "pc" else "limited"
+    # Dolby Vision 8.4 uses an HLG-compatible base layer.  Its camera footage
+    # can be much brighter than generic HLG fixtures encoded at npl=100.
+    # Use a conservative normalization for that explicitly tagged profile;
+    # leave ordinary HLG and PQ unchanged.  This is not a camera LUT or an
+    # attempt to reconstruct Dolby Vision dynamic metadata.
+    dolby_hlg = transfer == "arib-std-b67" and any(
+        isinstance(info, dict)
+        and str(info.get("dv_profile")) == "8"
+        and str(info.get("dv_bl_signal_compatibility_id")) == "4"
+        for info in video.get("side_data_list", [])
+    )
+    nominal_peak = 300 if dolby_hlg else 100
     # Convert to linear light, compress the highlights, then apply the
     # destination transfer function. BT.709 tags alone are not a conversion.
     scope[path.resolve()] = (
         f"zscale=matrixin={matrix}:primariesin={primaries}:transferin={transfer}"
-        f":rangein={level}:transfer=linear:npl=100,"
+        f":rangein={level}:transfer=linear:npl={nominal_peak},"
         "format=gbrpf32le,tonemap=tonemap=mobius:param=0.3:desat=2:peak=10,"
         "zscale=matrix=709:primaries=709:transfer=709:range=limited:dither=error_diffusion,"
         "format=yuv420p,sidedata=mode=delete"
