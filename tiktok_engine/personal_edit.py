@@ -27,7 +27,8 @@ AUTO_MAX_SEC = 60
 DURATION_MODES = ("auto", "custom", "match")
 FRAME_SHAPES = ("footage", "reference", "portrait", "landscape", "square")
 MAX_SOURCE_SEC = 1800
-MAX_CLIPS = 24
+MAX_CLIPS = 160
+PREFERRED_RENDER_CLIPS = 24
 MAX_SHOTS = 220
 MIN_SHOT_FRAMES = 7  # avoid single-frame detection noise
 MEDIA_FORMATS = "mov,matroska,avi,mpegts,mxf"
@@ -601,7 +602,22 @@ def create_edit(
         raise EditError(
             "The first reference has no soundtrack. Choose original audio or mute."
         )
-    sources = [_probe(path) for path in footage]
+    large_batch = len(footage) > PREFERRED_RENDER_CLIPS
+    sources = []
+    source_numbers = []
+    skipped_sources = []
+    for number, path in enumerate(footage, 1):
+        try:
+            media = _probe(path)
+        except EditError:
+            if not large_batch:
+                raise
+            skipped_sources.append({"source": number, "reason": "unreadable_media"})
+            continue
+        sources.append(media)
+        source_numbers.append(number)
+    if not sources:
+        raise EditError("No usable footage could be read from this batch.")
     lut_size = None
     if camera_lut_path:
         from .personal_lut import LUTError
@@ -673,6 +689,43 @@ def create_edit(
         for beat, (a, b) in zip(analysis.beats, reference_ranges)
     ]
     reference_visuals = [style.describe(pixels[a:b]) for a, b in reference_ranges]
+    batch_report = {
+        "uploaded": len(footage), "screened": 0,
+        "shortlisted": len(sources), "selected_source_numbers": list(source_numbers),
+        "skipped": skipped_sources,
+    }
+    if large_batch:
+        from . import personal_batch
+
+        candidates = []
+        for i, media in enumerate(sources):
+            capacity = math.floor(media.duration * FPS + 1e-6)
+            if capacity < MIN_SHOT_FRAMES:
+                skipped_sources.append({"source": source_numbers[i], "reason": "too_short"})
+                continue
+            try:
+                sample = style.decode(media.path, min(2.0, media.duration * 0.25),
+                                      min(3, capacity))
+                score = personal_batch.quality_score(sample)
+            except (EditError, ValueError):
+                skipped_sources.append({"source": source_numbers[i], "reason": "frame_screen_failed"})
+                continue
+            candidates.append(personal_batch.Candidate(i, capacity, score))
+        if not candidates:
+            raise EditError("None of the uploaded clips passed the batch frame check.")
+        available = [c.frames for c in candidates]
+        required = _target_frames(duration_mode, duration_seconds, reference_total, available)
+        # Auto duration depends on all usable source time. Preserve that
+        # calculation even when a smaller pool is sufficient to render.
+        if duration_mode == "auto":
+            required = min(sum(available), math.ceil(AUTO_MAX_SEC * FPS * 1.5))
+        longest = max(reference_lengths) if duration_mode == "match" else 0
+        selected = personal_batch.choose_pool(candidates, PREFERRED_RENDER_CLIPS,
+                                              required, longest)
+        sources = [sources[i] for i in selected]
+        source_numbers = [source_numbers[i] for i in selected]
+        batch_report.update(screened=len(candidates), shortlisted=len(selected),
+                            selected_source_numbers=list(source_numbers))
     source_visuals = [
         style.describe(
             style.decode(
@@ -927,7 +980,7 @@ def create_edit(
                     "output_frame_count": frames,
                     "source_start_frame": start,
                     "reference_start_frame": a - ref_starts[analysis.beats[style_indices[i]].reference],
-                    "source": source + 1,
+                    "source": source_numbers[source],
                     "style_reference": analysis.beats[style_indices[i]].reference + 1,
                     "reference_time": round(
                         (a - ref_starts[analysis.beats[style_indices[i]].reference]) / FPS, 3
@@ -1247,6 +1300,7 @@ def create_edit(
         "cuts": len(lengths) - 1,
         "shot_seconds": [round(n / FPS, 3) for n in lengths],
         "footage_used": len({src for src, _ in assignments}),
+        "footage_batch": batch_report,
         "style": {
             "shots": shot_report,
             "encoded_review": final_review,
